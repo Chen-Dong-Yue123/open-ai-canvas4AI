@@ -1,3 +1,4 @@
+import { MICROCREDITS_PER_PLATFORM_TOKEN } from "@/lib/platform-tokens";
 import { BookOpen, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -28,7 +29,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
     const { pathname } = useLocation();
     const sectionKey = workspacePageTitleKey(pathname);
     const pageTitle = sectionKey ? t(sectionKey) : brandName;
-    const balance = availableMicrocredits === null ? "--" : (availableMicrocredits / 1_000_000).toLocaleString(currentLocale(), { maximumFractionDigits: 2 });
+    const balance = availableMicrocredits === null ? "--" : (availableMicrocredits / MICROCREDITS_PER_PLATFORM_TOKEN).toLocaleString(currentLocale(), { maximumFractionDigits: 2 });
 
     return (
         <header className="app-workspace-topbar">
@@ -36,7 +37,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                 {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
             </button>
             <nav className="app-workspace-topbar-breadcrumb" aria-label={t("shell.breadcrumb")}>
-                <Link to="/" className="font-medium text-foreground/65 transition-colors hover:text-foreground">
+                <Link to="/create" className="font-medium text-foreground/65 transition-colors hover:text-foreground">
                     {brandName}
                 </Link>
                 <span aria-hidden="true">/</span>

@@ -6,7 +6,7 @@ import { AppModal } from "@/components/ui/product/app-modal";
 
 import "./skill-native-guide.css";
 
-const conversionPrompt = `请把我提供的技能转换为“影策云端 Agent”可用的 native skill。
+const conversionPrompt = `请把我提供的技能转换为“造境studio云端 Agent”可用的 native skill。
 
 先检查原包的 SKILL.md、references、scripts 和工具依赖，在新目录输出适配版，保留原包。不要执行来源包的安装器或脚本，也不要把技能安装到我本机的 Codex 配置目录。
 
@@ -14,17 +14,17 @@ const conversionPrompt = `请把我提供的技能转换为“影策云端 Agent
 1. 每个技能保留自己的目录与 UTF-8 编码的 SKILL.md；合集可以包含多个技能目录。用 YAML frontmatter 提供 name 和 description；name 使用简短英文小写及连字符，description 说明适用任务。版本如需填写，使用 metadata.version。保留原有专业方法与必要参考文件。
 2. 入口只写适用范围、工作步骤和必要约束，长篇方法放入 references 并说明何时读取。不要只改文件名或 frontmatter 就宣称适配完成。
 
-影策云端运行边界：
+造境studio云端运行边界：
 3. native read 只读取本轮已选技能包里的 .md、.txt、.json。当前技能路径来自系统 available_skills 的 location；同包引用用这个位置拼接包内路径。跨技能先定位目标 location，不能猜目录名或把 ../ 路径直接交给 read。目标技能未选中时说明缺少依赖。
 4. 云端不提供 bash、PowerShell、Python 执行或任意磁盘读写。scripts/assets 可以保留为资料，但不能要求自动运行脚本，也不能声称它们已经执行。外部 SQLite、OCR、下载器和本地知识库未接入时必须明确说明，不能用模型记忆假冒检索结果。
 5. 把本地工程文件、版本登记和检查点改为通过现有画布工具保存的文本节点；先读取真实节点和最新快照，保存成功后回读。保留原稿、已确认版本和来源，不虚构保存结果。
-6. 涉及实际拆镜时，把剧情写入 script 分镜节点，把风格和用户要求作为文本节点连接到它；用 model_list 查询文本模型，再调用 storyboard 的 split/resplit。局部修改使用真实 rowIds，尊重锁定范围，不用聊天 Markdown 冒充分镜写回。
+6. 拆镜时读取目标分镜表、剧情和相关风格，先询问确认，再用 storyboard 的 write_rows 写回原表。局部修改使用真实行 ID，保留锁定行和已有媒体。
 7. 涉及媒体时使用实际可用的 generate_media、canvas_create_character 等工具，字段以运行时 schema 为准。拆镜和媒体均异步提交；依赖结果时用 wait_generations，同一运行下一模型步骤收到完成通知后回读结果。submitted 只表示入队。
 8. 只在用户要求的范围内创作或生成，保留报价、预算和审批要求；声明 allowed-tools 或把工具名写进 SKILL.md 不会增加云端权限。所需工具不存在时如实说明，不能编造替代执行。
 
 交付与验证：
 9. 多个技能保留为各自含 SKILL.md 的目录，整体压成一个 ZIP 合集即可；不要先把各目录分别压成 ZIP 再套一层。合集最多 64 个技能、512 个文件，压缩与解压后均不超过 20MB。单技能也可独立打包。检查 YAML、入口引用、相对路径、缺失依赖与原有方法是否保留。
-10. 在安装包之外给出转换说明：保留了什么、替换了什么、哪些外部能力尚不可用、需要在影策实际验收哪些步骤。静态结构检查不能写成真实云端运行通过。`;
+10. 在安装包之外给出转换说明：保留了什么、替换了什么、哪些外部能力尚不可用、需要在造境studio实际验收哪些步骤。静态结构检查不能写成真实云端运行通过。`;
 
 const packageExample = `my-skill.zip
 ├── SKILL.md
@@ -61,8 +61,8 @@ export function SkillNativeGuideModal({ open, onClose }: { open: boolean; onClos
 
     return (
         <AppModal open={open} title="Native 技能转换指南" width={840} onCancel={onClose} footer={<Button onClick={onClose}>关闭指南</Button>}>
-            <article className="skill-native-guide" aria-label="将其他平台的技能转换为影策 native skill" data-canvas-no-zoom data-canvas-wheel-scroll>
-                <p className="skill-native-guide-intro">把已有技能交给 Codex、Claude Code 或其他能编辑本地文件的编程助手，先转换、再导入影策。转换需要同时处理包结构和运行依赖；有了 SKILL.md，仍要检查其中的步骤能否在影策执行。</p>
+            <article className="skill-native-guide" aria-label="将其他平台的技能转换为造境studio native skill" data-canvas-no-zoom data-canvas-wheel-scroll>
+                <p className="skill-native-guide-intro">把已有技能交给 Codex、Claude Code 或其他能编辑本地文件的编程助手，先转换、再导入造境studio。转换需要同时处理包结构和运行依赖；有了 SKILL.md，仍要检查其中的步骤能否在造境studio执行。</p>
 
                 <section aria-labelledby="native-guide-convert">
                     <h3 id="native-guide-convert">1. 准备原包并交给编程助手</h3>
@@ -87,7 +87,7 @@ export function SkillNativeGuideModal({ open, onClose }: { open: boolean; onClos
                 </section>
 
                 <section aria-labelledby="native-guide-runtime">
-                    <h3 id="native-guide-runtime">2. 检查影策里能执行的步骤</h3>
+                    <h3 id="native-guide-runtime">2. 检查造境studio里能执行的步骤</h3>
                     <dl className="skill-native-guide-boundaries">
                         <div>
                             <dt>读参考资料</dt>
@@ -131,7 +131,7 @@ export function SkillNativeGuideModal({ open, onClose }: { open: boolean; onClos
                     <a href="https://learn.chatgpt.com/docs/build-skills" target="_blank" rel="noreferrer">
                         OpenAI 官方技能文档
                     </a>
-                    。上面的画布、工具与读取限制以影策当前运行环境为准。
+                    。上面的画布、工具与读取限制以造境studio当前运行环境为准。
                 </p>
             </article>
         </AppModal>

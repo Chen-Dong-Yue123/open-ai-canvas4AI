@@ -10,8 +10,18 @@ import (
 	"yingce/backend/internal/payment"
 )
 
-func (s *Service) preparePaymentOrder(userID, productID, providerID, idempotencyKey, requestedMethod string) (*model.PaymentOrder, payment.Provider, payment.Config, error) {
-	product, err := s.repo.TopupProduct(productID)
+type CreatePaymentOrderRequest struct {
+	ProductID  string `json:"productId"`
+	ProviderID string `json:"providerId"`
+	// Method 是渠道内的支付方式 ID；渠道只启用一种方式时可留空。
+	Method         string `json:"method"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	// AmountFen is accepted only for server-priced custom RMB top-ups.
+	AmountFen int64 `json:"amountFen"`
+}
+
+func (s *Service) preparePaymentOrder(userID, productID, providerID, idempotencyKey, requestedMethod string, amountFen int64) (*model.PaymentOrder, payment.Provider, payment.Config, error) {
+	product, err := s.paymentTopupProduct(productID, amountFen)
 	if err != nil || !product.Enabled {
 		return nil, nil, nil, BadAuthRequest("充值商品不存在或已停用")
 	}
@@ -68,6 +78,7 @@ func (s *Service) preparePaymentOrder(userID, productID, providerID, idempotency
 		ID: newID(), UserID: userID, IdempotencyKey: idempotencyKey, MerchantOrderNo: newID(),
 		ProductID: product.ID, ProductName: product.Name, ProductKind: topupProductKind(product.Kind),
 		StorageBytes: product.StorageBytes, StorageDurationDays: product.StorageDurationDays, ProviderID: provider.Descriptor().ID,
+		MembershipTier: product.MembershipTier, MembershipDays: product.MembershipDays,
 		PluginID: provider.Descriptor().PluginID, PluginVersion: provider.Descriptor().PluginVersion, ProviderConfigID: config.ID, ProviderConfigVersion: config.Version,
 		AmountFen: product.AmountFen, Currency: productCurrency, CreditsMicrocredits: product.CreditsMicrocredits,
 		ChargeAmountFen: chargeAmount, ChargeCurrency: options.SettlementCurrency, ExchangeRateMicros: appliedRate, PaymentMethod: method,

@@ -68,6 +68,7 @@ export const deDE: Messages = {
             settings: "Einstellungen",
             toolboxImage: "Bildgenerierung",
             toolboxVideo: "Videogenerierung",
+            membership: "Mitgliedschaft",
         },
     },
     shell: {
@@ -178,6 +179,8 @@ export const deDE: Messages = {
             displayName: "Anzeigename",
             displayNamePlaceholder: "Anzeigename (optional)",
             emailOptional: "E-Mail (optional)",
+            inviteCode: "Einladungscode",
+            inviteCodeOptional: "Einladungscode (optional)",
             emailPlaceholder: "E-Mail (optional), für Anmeldung und Sicherheit",
             method: "Bestätigungsmethode",
             password: "Passwort",

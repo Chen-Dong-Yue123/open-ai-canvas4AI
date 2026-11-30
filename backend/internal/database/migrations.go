@@ -12,8 +12,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// CurrentSchemaVersion preserves fork v78-v85 and maps upstream v78-v93 to v86-v101.
-const CurrentSchemaVersion int64 = 101
+// CurrentSchemaVersion preserves fork v78-v85, maps upstream v78-v93 to v86-v101, appends Studio port v111-v117, and upstream gap v118-v129.
+const CurrentSchemaVersion int64 = 129
 
 const (
 	baselineSchemaChecksum                = "sha256:open-ai-canvas-schema-v1-20260830"
@@ -841,20 +841,6 @@ func validateMigrationRecord(applied schemaMigration, expected migration) error 
 	}
 	if applied.Checksum != expected.checksum {
 		return fmt.Errorf("数据库迁移 %d 校验和不一致：记录为 %s，程序期望 %s", expected.version, applied.Checksum, expected.checksum)
-	}
-	return nil
-}
-
-func RequireSchemaVersion(db *gorm.DB) error {
-	status, err := ReadSchemaStatus(db)
-	if err != nil {
-		return err
-	}
-	if status.Current < status.Expected {
-		return fmt.Errorf("数据库结构版本过旧：当前 %d，程序要求 %d，请先执行 migrate-schema up", status.Current, status.Expected)
-	}
-	if status.Current > status.Expected {
-		return fmt.Errorf("数据库结构版本 %d 高于程序支持的 %d，拒绝使用旧程序连接新数据库", status.Current, status.Expected)
 	}
 	return nil
 }

@@ -105,6 +105,12 @@ func InAgentScope(rel string) bool {
 		return base == "cloud_agent.go" || match("cloud_agent_*.go") || match("agent_*.go")
 	case "internal/handler":
 		return match("agent*.go") || base == "internal_agent.go"
+	case "internal/canvas/connection":
+		return base == "manual.go"
+	case "internal/canvas/layout":
+		return base == "document.go"
+	case "internal/protocol":
+		return base == "text_agent_stream_parser.go"
 	}
 	for _, domain := range []string{"internal/agentcontext", "internal/agentmemory", "internal/identity/worker"} {
 		if dir == domain || strings.HasPrefix(dir, domain+"/") {
@@ -188,7 +194,7 @@ func Check(backendRoot string, baseline Baseline) ([]Finding, error) {
 			findings = append(findings, metric)
 			continue
 		}
-		if metric.Rule == "dependency" || metric.Rule == "package_classification" {
+		if metric.Rule == "dependency" || metric.Rule == "package_classification" || metric.Rule == "model_gorm_write" {
 			findings = append(findings, metric)
 			continue
 		}
@@ -303,6 +309,7 @@ func moduleName(root string) (string, error) {
 func (s *scanner) fileFindings(src *source) []Finding {
 	findings := s.dependencyFindings(src)
 	findings = append(findings, s.facadeFindings(src)...)
+	findings = append(findings, s.modelWriteFindings(src)...)
 	lines := len(strings.Split(strings.TrimSuffix(string(src.body), "\n"), "\n"))
 	if lines > fileLineLimit {
 		findings = append(findings, Finding{ID: src.path + ":file_lines", Rule: "file_lines", Value: lines, Limit: fileLineLimit, Detail: "production Go file exceeds 600 lines"})

@@ -82,7 +82,7 @@ export function suggestedAgentAvatarClipStates(manifest: AgentAvatarBundleManife
 }
 
 export const DEFAULT_CANVAS_APPEARANCE: CanvasAppearance = {
-    agentName: "影策",
+    agentName: "造境studio",
     launcherLabel: "Agent",
     panelTitle: "画布助手",
     welcomeTitle: "在这里，和{agentName}让灵感，慢慢成形",
@@ -107,4 +107,13 @@ export const DEFAULT_CANVAS_APPEARANCE: CanvasAppearance = {
 
 export function agentCopy(template: string, name: string) {
     return template.replaceAll("{agentName}", () => name);
+}
+
+export function studioAgentName(appearance: CanvasAppearance) {
+    return appearance.agentName === DEFAULT_CANVAS_APPEARANCE.agentName ? "Studio" : appearance.agentName;
+}
+
+export function usesBuiltInStudioAvatar(appearance: CanvasAppearance) {
+    // Keep the persisted default enum compatible with existing installations.
+    return appearance.avatarType === "orb" || (appearance.avatarType === "bundle" && !appearance.avatarBundleResourceId);
 }

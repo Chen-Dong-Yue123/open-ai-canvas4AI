@@ -18,6 +18,10 @@ var packageRoles = map[string]string{
 	"providercatalog": "domain", "skills": "domain", "sms": "domain",
 	"storage": "domain", "taskruntime": "domain", "tools": "domain",
 	"updaterclient": "domain", "workbench": "domain",
+	// studiomigration 只做旧 Studio 库的只读探测与转换编排，不参与运行时请求。
+	"studiomigration": "domain",
+	// imagebilling 只做图片按像素计价的纯计算，不碰数据库与外部服务。
+	"imagebilling": "domain",
 }
 
 func (s *scanner) packageClassificationFindings() []Finding {

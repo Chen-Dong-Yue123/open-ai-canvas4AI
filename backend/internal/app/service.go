@@ -33,6 +33,8 @@ import (
 )
 
 type Service struct {
+	providerBalanceLocks     [len(balanceProviders)]sync.Mutex
+	agentDefinitions         *agentDefinitionRegistry
 	repo                     *repository.Repository
 	dataDir                  string
 	cancelMu                 sync.Mutex
@@ -93,6 +95,8 @@ type Service struct {
 	// 画布命令、工具操作与消息队列。
 	agentSkillDefaultsMu     sync.Mutex
 	agentToolWake            chan struct{}
+	agentWakeOnce            sync.Once
+	agentWake                *agentWakeHub
 	agentMessageWake         chan struct{}
 	agentEventPurgeAt        time.Time
 	agentWebSearchHTTPClient *http.Client

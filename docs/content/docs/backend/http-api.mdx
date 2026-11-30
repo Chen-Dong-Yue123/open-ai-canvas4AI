@@ -334,9 +334,9 @@ CANVAS_BACKEND_DATA_DIR=/明确的数据目录 ./migrate-schema repair-canvas-re
 
 ## OIDC 登录
 
-在身份提供方创建机密客户端，开启授权码流程和 PKCE S256，在提供方登记 `https://<影策域名>/api/auth/oidc/callback`。将签发方、客户端 ID、客户端密钥和完整回调分别设为后端环境变量 `CANVAS_OIDC_ISSUER`、`CANVAS_OIDC_CLIENT_ID`、`CANVAS_OIDC_CLIENT_SECRET`、`CANVAS_OIDC_REDIRECT_URL`。官方生产 Compose 从部署环境传入这些变量。回调和登录入口使用同一 HTTPS 域名。配置生效后，`GET /auth/settings` 的 `oidcEnabled` 为 true，登录表单显示 OIDC 入口。
+在身份提供方创建机密客户端，开启授权码流程和 PKCE S256，在提供方登记 `https://<造境文档域名>/api/auth/oidc/callback`。将签发方、客户端 ID、客户端密钥和完整回调分别设为后端环境变量 `CANVAS_OIDC_ISSUER`、`CANVAS_OIDC_CLIENT_ID`、`CANVAS_OIDC_CLIENT_SECRET`、`CANVAS_OIDC_REDIRECT_URL`。官方生产 Compose 从部署环境传入这些变量。回调和登录入口使用同一 HTTPS 域名。配置生效后，`GET /auth/settings` 的 `oidcEnabled` 为 true，登录表单显示 OIDC 入口。
 
-默认按公开注册开关决定是否允许首次开户。仅员工可访问时，关闭公开注册，再将 `CANVAS_OIDC_ALLOWED_GROUP` 设为专用组的完整名称或 ID，并让提供方在签名 ID Token 的 `groups` 数组中返回该值。每次 OIDC 登录都校验组成员身份，缺少匹配组时拒绝登录。首次开户要求同意协议，创建普通用户。启用了短信和邮箱双重注册验证时，仍拒绝 OAuth 首次开户。账号按签发方和 `sub` 识别，不按邮箱合并。撤销组权限会拒绝后续 OIDC 登录。需要终止已有会话时，请同时停用影策账号。
+默认按公开注册开关决定是否允许首次开户。仅员工可访问时，关闭公开注册，再将 `CANVAS_OIDC_ALLOWED_GROUP` 设为专用组的完整名称或 ID，并让提供方在签名 ID Token 的 `groups` 数组中返回该值。每次 OIDC 登录都校验组成员身份，缺少匹配组时拒绝登录。首次开户要求同意协议，创建普通用户。启用了短信和邮箱双重注册验证时，仍拒绝 OAuth 首次开户。账号按签发方和 `sub` 识别，不按邮箱合并。撤销组权限会拒绝后续 OIDC 登录。需要终止已有会话时，请同时停用造境文档账号。
 
 `GET /auth/oidc/start` 接收站内 `next` 和 `acceptedTerms=true`，将协议状态保存在一次性 OAuth state。回调匹配发起浏览器的安全 Cookie，并校验签名、签发方、受众、有效期和 nonce。发现、令牌、公钥请求沿用后端出站地址限制，要求 HTTPS，不跟随重定向，单次响应上限 1 MiB。发起和回调按 IP 限流，不把令牌写入会话 Cookie 或登录日志。
 
@@ -566,6 +566,10 @@ operations 的结构化配额在提交事务内实时统计账号的素材/画�
 
 ## 云端 Agent
 
+账户设置中的 Agent 共享输出偏好由 `GET /agent/settings/shared-preferences` 读取，`PUT` 以同一接口保存。提交读取到的 `revision`，并提交希望保留的字段。`language` 接受 `zh-CN` 一类语言标签，`tone` 支持 `neutral`、`professional` 和 `casual`，`verbosity` 支持 `concise`、`balanced` 和 `detailed`，`format` 支持 `auto`、`prose` 和 `bullets`。省略字段可清空该项。HTTP 409 `agent_preferences_conflict` 表示设置已变化，请重新读取后再保存。
+
+画布和短剧在新建 Run 时冻结输出偏好及 revision，后续重试和 Worker 接管继续使用该快照。新会话使用当前业务规则，业务长期记忆默认关闭。启用业务记忆时按用户、业务类型和对象 ID 隔离。同一对象的会话可共享该记忆文件，各自保有独立历史。旧账户记忆与自由文本系统提示词保留在设置中。旧会话历史仍可读取，续聊收到 `agent_context_new_conversation_required` 时请创建新会话。
+
 云端目录支持跨设备发现当前账号画布的会话：`GET /api/agent/conversations?canvasId=...&before=...&limit=...` 返回items和可选nextCursor，`GET /api/agent/conversations/:id/runs?after=...&limit=...` 分页读取轮次。游标是不透明值，直接使用响应值续读；动态子代理不作为独立父会话重复列出。接续已过期父轮会在计费前拒绝，重复已确认请求仍先回放回执。
 
 从头恢复事件可用运行详情的 `fromStart=true`、`sinceSeq`、`eventLimit`，运行中继续沿SSE游标增量消费。前端保留本地草稿和未知POST身份，目录刷新不能回退刚提交的新轮次；缺失旧事件的历史明确标记不完整，不伪造完整聊天。这里同步的是已有会话与展示事件，Agent记忆、长期偏好和压缩算法继续独立设计。
@@ -715,7 +719,13 @@ Worker 内部读取为 `GET /internal-agent/runs/:id/skills/:nativeName/file?pat
 
 入队与实际建轮分别校验存储和执行准入。后台 RuntimePolicy.task 的 `agentMaxQueuedMessagesPerConversation`、`agentMaxQueuedMessagesPerUser` 默认20、100，范围1–9999；即时插话与唯一问题回答不会因普通待发条数受阻，仍校验其他配额。暂停和错误只返回可操作提示，不暴露存储连接细节。停止会话先暂停队列并作废在准备中的派发，再取消同一锁边界决定的最新运行。
 
-完整字段与错误信封见 `/api/openapi.yaml`。会话目录中的 `archived=true` 是缓存移除标记，客户端不再加载其正文。升级需配套更新 backend 与 web，数据库迁移至67；不修改记忆算法。
+### 业务会话与共享偏好
+
+目录 `GET /api/agent/conversations` 使用 `scopeType`、`scopeId` 和可选的 `agentDefinitionId` 检索。旧画布目录支持 `canvasId`。业务入口向历史、消息、审批、取消、归档、运行详情和 SSE 传递同样的范围。目标不属于该身份时返回 404。`resumable=false` 表示仅供查看的旧会话，`archived=true` 表示从活动历史入口移除。
+
+`GET` / `PUT /api/agent/settings/shared-preferences` 管理登录用户的 `language`、`tone`、`verbosity`、`format` 和 `revision`。更新 revision 陈旧时返回 409 `agent_preferences_conflict`。旧上下文续聊返回 409 `agent_context_new_conversation_required`。
+
+完整字段与错误信封见 `/api/openapi.yaml`。注册合同、迁移和升级顺序见 [Agent SDK 业务接入](./agent-sdk.mdx)。
 
 ## Pi worker 错误与有限恢复
 
@@ -727,7 +737,7 @@ worker 仅在传输边界分类暂时故障。恢复前读取 Go 的权威快照
 
 ## Canary Agent 调度协议
 
-运行视图增加 `runtimePhase` 与 `waitReason`，区分模型、工具、审批和容量等待。内部协议为 `canvas-pi-wire/v2`，Pi SDK 保持 0.87.1；旧协议返回 426。`GET /internal-agent/events` 为内部 Token 鉴权 SSE，支持递增全局游标续传；`POST /internal-agent/capacity` 保存实例容量，运行 `/phase`、`/control`、`/release` 分别提交阶段、读取轻量控制和按 epoch 释放租约。工具 `/advance` 先保存幂等操作，再返回 pending 与 operationId。公开请求确认仍在持久化成功后返回，幂等键和公开运行 SSE 游标保持原合同。详见 [多会话事件调度](./agent-event-scheduler)。
+运行视图增加 `runtimePhase` 与 `waitReason`，区分模型、工具、审批和容量等待。当前内部协议为 `canvas-pi-wire/v7`，Pi SDK 为 `0.87.1`，不匹配的协议返回 426。领取和恢复的快照携带 `capabilityDirectory`，用于验证本轮冻结的工具版本及 hash。预算及协议升级见 [Agent SDK 业务接入](./agent-sdk.mdx)。`GET /internal-agent/events` 为内部 Token 鉴权 SSE，支持递增全局游标续传。`POST /internal-agent/capacity` 保存实例容量，运行 `/phase`、`/control`、`/release` 分别提交阶段、读取轻量控制和按 epoch 释放租约。工具 `/advance` 保存幂等操作后返回 pending 与 operationId。公开请求确认在持久化成功后返回，继续使用已有的幂等键及 SSE 游标。
 
 路径前缀是 `/api`。前后端一起发布，不按 `/api/v1`、`/api/v2` 做路径版本。不兼容变更随版本一起改接口和调用方。
 
@@ -745,11 +755,13 @@ worker 仅在传输边界分类暂时故障。恢复前读取 Go 的权威快照
 
 ## 管理员 Agent 默认技能
 
-- `GET /api/admin/agent/skill-defaults`：管理员读取 `{ revision, items, totalFiles, totalBytes, contextEstimateBytes }`。每项含技能 ID、名称、固定版本 ID、版本标签、position、enabled（0/1）、status、fileCount、totalBytes；合计仅统计启用项，上下文预估是技能包整体读入的保守上限。
-- `PUT /api/admin/agent/skill-defaults`：管理员提交 `{ revision, items: [{ skillId, skillVersionId, position, enabled }] }` 整体替换，返回新 `{ revision }`。私有、已删除、禁用技能或不属于该技能的版本均拒绝。revision 冲突须重新读取后再编辑。
-- `GET /api/agent/skill-defaults`：普通登录用户可读取 `{ count, skills: [{ skillId, skillName }] }`，仅启用项，按 position 排序，不要求先安装技能。
+- `GET /api/admin/agent/skill-defaults` 返回修订号、逐项版本和适用业务、文件统计和初始索引估计。
+- `PUT /api/admin/agent/skill-defaults` 提交 `{ revision, items: [{ skillId, skillVersionId, scope, position, enabled }] }` 整体替换，返回新修订号。`scope` 可选 `global`、`canvas`、`drama`，默认 `global`。私有、已删除、禁用技能或版本归属不符的配置会被拒绝。
+- `GET /api/agent/skill-defaults?scopeType=canvas|drama` 返回 `{ count, skills: [{ skillId, skillName }] }`。可用 `agentDefinitionId` 指定该业务下的配置。预览与 Run 共用服务端装配规则，按后台排序，只包含该配置适用的启用项。
 
-默认技能只注入新会话，来源、版本和内容 hash 随成功建 Run 的事务冻结到会话；旧会话不随管理配置改变，被拒绝的请求不修改基线。公共 Run 技能摘要的 `source` 为 `global` 或 `user`；选择器据此显示旧会话的有效默认集合，新会话则读取当前默认摘要，默认技能展示不依赖市场分页或安装。用户可追加新技能，或将同 ID 的全局来源升级为用户来源；已选用户技能即使每轮重复提交 ID 也保持冻结版本，更新该技能版本目前需要新会话。
+画布与短剧的 Agent 配置分别声明可装配的默认技能范围。全局项供两个业务使用，画布工具指南只向画布提供。新会话首轮将适用技能的索引发给模型，来源、版本和内容指纹在建 Run 的事务中冻结。后台变更只影响之后创建的新会话。
+
+画布支持手动追加已安装技能。运行中提交包含新选技能的普通消息时，服务端将其排到下一轮。分镜发送沿用当前会话已冻结的技能。短剧分析继续使用只读配置及其后台默认技能。已启用的用户技能版本在会话中保持固定。
 
 后端启动时把平台预置的内置技能 `yingce-canvas-tools-guide` 补种为首位启用的默认技能，每个技能只补种一次；技能不存在、已删除或已停用时跳过，管理员停用、调整顺序或移除后不再补回。已在默认集合中的平台技能随内置包更新改指当前版本，保留管理员设置的启用状态与顺序。补种和版本跟随都会递增 revision，基于旧 revision 的后台保存返回冲突；没有变化的重启不改 revision。
 
@@ -1171,3 +1183,43 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 ### 系统渠道参考素材发送方式
 
 管理端创建/更新渠道的现有 JSON 请求及渠道响应支持可选 `mediaTransport`，包括独立的 `image`、`audio`、`video` 字段。渠道未提交此对象时保留原设置，提交空对象恢复协议默认。模型的同名配置位于 `capabilityConfig.mediaTransport`，支持 `inherit`（跟随渠道）、`protocol`（使用协议默认并取消渠道强制值）、`url`、`base64`。后端执行任务时重新读取管理员配置，不接受客户端任务覆盖系统渠道策略。此字段只影响参考素材输入，不改变结果 `response_format`。
+
+## 注册邀请码
+
+`POST /auth/register` 支持可选 `inviteCode`。服务端用 `CANVAS_INVITATION_REQUIRED` 控制是否强制：
+
+- 强制开启时缺码与错码返回同一句「邀请码无效、已过期或已用完，请联系管理员」，不区分「没填」和「填错」，避免把有效码空间暴露给试探者。
+- 未强制时允许不填；**填了就必须有效**。
+- 码形如 `ST-` 加 48 位十六进制，大小写不敏感。库里只存 HMAC 摘要，原文只在创建响应里返回一次。
+- 兑换在同一事务里完成：条件 UPDATE 扣减用量、创建用户、写使用明细；并发兑换不会超发，失败兑换不会建出半个用户。
+- 邀请码上的 `pricingTier`（`standard` / `special_invited`）在兑换时覆盖用户自带值——这是该档位唯一的公开来源。
+
+管理接口：`GET/POST /admin/invitations`、`GET /admin/invitations/{id}/uses`、`POST /admin/invitations/{id}/revoke`。重复撤销返回 404。
+
+## 举报与内容审核
+
+用户侧：`GET /abuse/contact`、`POST /abuse/reports`、`GET /abuse/my`、`POST /abuse/evidence`。
+后台：`GET/PUT /admin/moderation/settings`、`GET/POST /admin/moderation/patrols`、`GET /admin/moderation/cases`、`GET /admin/moderation/cases/{id}`、`POST …/actions`、`POST …/export`、`GET …/resources/{resourceId}`。
+
+几条必须知道的语义：
+
+- **举报不可改写**：处置只追加事件，案件行用 `version` 做乐观锁，过期返回 409「请刷新后重新处理」。
+- **每日上限**：同一举报人 24 小时内最多 20 条，超出返回 429；创建前对举报人行加锁，并发标签页绕不过去。
+- **隔离是真的拦截**：被隔离的资源对用户侧投递返回 403，也无法拿到上游模型地址——所有交给上游的路径都经过同一处签名函数，在那里兜底。
+- **证据读取是有意旁路**：`GET …/resources/{resourceId}` 只允许读取该审核记录关联的资源或证据清单内的资源，每次读取追加 `evidence_view` 事件；响应 `private, no-store`，不经 CDN。
+- 所有审核响应带 `Cache-Control: private, no-store`；用户侧列表会清掉证据、资源快照与举报人字段。
+
+## 会员与内容分级
+
+`GET /membership` 返回当前有效等级、到期时间与全部授权记录；`GET /membership/contents` 返回已启用内容目录，**目录永远不含正文**；`GET /membership/contents/{id}` 在通过启用状态与等级校验后才返回正文。
+
+- 等级取当前有效的最高档：过期与未开始的授权都不算，`pro` 高于 `creator`。
+- 同档位首尾相接的预付费续期会合并成真正的到期时间。
+- 未启用内容对普通用户返回 404 而不是 403，不暴露草稿存在性。
+- 管理员接口：`GET/POST /admin/membership/contents`、`PUT /admin/membership/contents/{id}`，正文上限 200 KB。
+
+## 上传与本地资源写入
+
+- 分片上传（`POST /resources/uploads`、`PUT …/chunks/{index}`、`POST …/complete`）除 JSON `idempotencyKey` 外也接受 `X-Idempotency-Key` 请求头；两个来源都给且不一致时返回 400。
+- 本地存储写入先在同目录建临时文件，按声明大小严格收发（少传、多传都失败），`fsync` 后再原子替换；失败不影响已有文件，也不留临时文件。
+- 写入前校验可用磁盘：保留 1 GiB 余量，不足或不可写返回 503。

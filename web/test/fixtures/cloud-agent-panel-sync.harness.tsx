@@ -41,6 +41,7 @@ let local: CloudAgentConversation[] = [];
 let remote: CloudAgentConversation[] = [];
 let pending: CloudAgentPendingSubmission | null = null;
 let composer: any;
+let skillLibrary: { onToggle: (id: string) => void; frozenUserSkillIds: string[]; globalDefaultSkillIds: string[] };
 let sendMessageOverride: ((parentId: string, request: CreateAgentRunInput) => AgentRun | Promise<AgentRun>) | undefined;
 let createRunOverride: (() => Promise<AgentRun>) | undefined;
 let interjectionOverride: (() => Promise<void>) | undefined;
@@ -182,7 +183,12 @@ mock.module("@/components/canvas/canvas-cloud-agent-chat-ui", () => ({
     },
     AgentSceneCapsules: () => null,
 }));
-mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({ CanvasAgentSkillLibraryModal: () => null }));
+mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({
+    CanvasAgentSkillLibraryModal: (props: typeof skillLibrary) => {
+        skillLibrary = props;
+        return null;
+    },
+}));
 mock.module("@/components/canvas/canvas-cloud-agent-settings", () => ({
     CanvasCloudAgentSettings: () => null,
     agentPermissionLabel: () => "自动",
@@ -272,6 +278,172 @@ function sendExternal(request: { canvasId: string; userScope: string; prompt: st
 type SendOutcome = Awaited<ReturnType<typeof sendExternal>>;
 
 const externalPrompt = { canvasId: "canvas", userScope: "sync-user", prompt: "为目标分镜表提出拆镜方案，先询问确认", focusNodeIds: ["storyboard-target"] };
+
+test("same-run history restores context usage and preserves newer live readings", async () => {
+    const current = conversation("desktop", "local");
+    current.run = { ...current.run!, status: "running" };
+    const pressure = (seq: number, tokens: number): AgentEvent => ({
+        eventId: `desktop:${seq}`,
+        runId: "desktop",
+        seq,
+        type: "context_pressure",
+        payload: { estimatedInputTokens: tokens, inputBudgetTokens: 100_000, modelLimitConfigured: true },
+        createdAt: current.updatedAt,
+    });
+    const snapshot = history.projectCloudAgentConversation("shared", [{ ...current.run, latestSeq: 5, events: [pressure(5, 27_321)] }]);
+    let available = false;
+    const mounted = await mount([current], null, async () => (available ? [snapshot] : []));
+    try {
+        expect(composer.submitAccessory.props.view.inputTokens).toBeUndefined();
+        available = true;
+        await focus();
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(27_321);
+        await act(async () => {
+            subscriptions.at(-1)!.receive(pressure(5, 9_999));
+            subscriptions.at(-1)!.receive(pressure(6, 33_000));
+            await settle();
+        });
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(33_000);
+        await focus();
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(33_000);
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("a continuation with inherited model settings shows the previous reading until its first reading arrives", async () => {
+    const parent = { ...conversation("desktop").run!, model: "text", channelId: "test", channelModelKey: "text" };
+    const reading = (runId: string, tokens: number): AgentEvent => ({
+        eventId: `${runId}:1`,
+        runId,
+        seq: 1,
+        type: "context_pressure",
+        payload: { estimatedInputTokens: tokens, inputBudgetTokens: 100_000, modelLimitConfigured: true },
+        createdAt: parent.updatedAt,
+    });
+    const cached = history.projectCloudAgentConversation("shared", [{ ...parent, events: [reading(parent.id, 27_321)] }]);
+    const child: AgentRun = { ...parent, id: "child", parentId: parent.id, status: "queued" };
+    const mounted = await mount([cached], null, async () => []);
+    try {
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(27_321);
+        sendMessageOverride = () => child;
+        await act(async () => {
+            expect(
+                await requestAgentPrefill({
+                    canvasId: "canvas",
+                    userScope: "sync-user",
+                    text: "沿用前文",
+                    autoSubmit: true,
+                    currentConversation: { prepare: async () => {} },
+                }),
+            ).toBe("sent");
+            await settle();
+        });
+        expect(conversationRequests[0]).toMatchObject({ inheritRunConfiguration: true, expectedRunId: parent.id });
+        expect(conversationRequests[0].request).not.toHaveProperty("model");
+        expect(subscriptions.at(-1)?.id).toBe(child.id);
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(27_321);
+        await act(async () => {
+            subscriptions.at(-1)!.receive(reading(child.id, 33_000));
+            await settle();
+        });
+        expect(composer.submitAccessory.props.view.inputTokens).toBe(33_000);
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("canvas composer sends a manually selected skill on the first request", async () => {
+    const mounted = await mount([], null, async () => []);
+    try {
+        await act(async () => {
+            skillLibrary.onToggle("manual-skill");
+            composer.onPromptChange("请使用我选的技能");
+            await settle();
+        });
+        await act(async () => {
+            composer.onSubmit();
+            await settle();
+        });
+        expect(createdRequests).toHaveLength(1);
+        expect(createdRequests[0].skillIds).toEqual(["manual-skill"]);
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("storyboard delivery saves first and interjects in the current running conversation", async () => {
+    const current = conversation("desktop", "local", "保留输入草稿");
+    current.run = {
+        ...current.run!,
+        status: "running",
+        model: "current-model",
+        skills: [
+            { id: "board-default", name: "默认技能", source: "global", version: "v1", hash: "default-hash" },
+            { id: "board-manual", name: "手动技能", source: "user", version: "v1", hash: "manual-hash" },
+        ],
+    };
+    const mounted = await mount([current], null, async () => [current], "queue");
+    try {
+        let prepared = false;
+        queueMessageOverride = async () => {
+            expect(prepared).toBe(true);
+            return { messageId: "storyboard", conversationId: "shared", queueRevision: 2, delivery: "interjected", runId: "desktop" };
+        };
+        await act(async () => {
+            const { prompt: text, ...request } = externalPrompt;
+            expect(
+                await requestAgentPrefill({
+                    ...request,
+                    text,
+                    autoSubmit: true,
+                    currentConversation: {
+                        prepare: async () => {
+                            prepared = true;
+                        },
+                    },
+                }),
+            ).toBe("sent");
+            await settle();
+        });
+        expect(createdRequests).toHaveLength(0);
+        expect(conversationRequests).toHaveLength(1);
+        expect(conversationRequests[0]).toMatchObject({ mode: "interject", expectedRunId: "desktop", inheritRunConfiguration: true, request: { focusNodeIds: ["storyboard-target"] } });
+        expect(conversationRequests[0].request).not.toHaveProperty("model");
+        expect(conversationRequests[0].request).not.toHaveProperty("skillIds");
+        expect(skillLibrary.globalDefaultSkillIds).toEqual(["board-default"]);
+        expect(skillLibrary.frozenUserSkillIds).toEqual(["board-manual"]);
+        expect(composer.prompt).toBe("保留输入草稿");
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("storyboard delivery queues behind a pending question and reports a save failure without posting", async () => {
+    const current = conversation("desktop", "local", "保留输入草稿");
+    const mounted = await mount([current], null, async () => [current], "interject", "question-1");
+    try {
+        const { prompt: text, ...request } = externalPrompt;
+        await act(async () => {
+            const prepare = async () => {
+                throw new Error("剧情保存失败");
+            };
+            expect(await requestAgentPrefill({ ...request, text, autoSubmit: true, currentConversation: { prepare } })).toBe(false);
+            await settle();
+        });
+        expect(conversationRequests).toHaveLength(0);
+        expect(mounted.host.textContent).toContain("剧情保存失败");
+        await act(async () => {
+            expect(await requestAgentPrefill({ ...request, text, autoSubmit: true, currentConversation: { prepare: async () => undefined } })).toBe("queued");
+            await settle();
+        });
+        expect(conversationRequests[0]).toMatchObject({ mode: "queue", expectedRunId: "desktop", inheritRunConfiguration: true });
+        expect(conversationRequests[0]).not.toHaveProperty("replyToQuestionId");
+        expect(composer.prompt).toBe("保留输入草稿");
+    } finally {
+        await mounted.close();
+    }
+});
 
 for (const mode of ["queue", "interject"] as const) {
     test(`opposite send overrides ${mode} once without changing the account default`, async () => {
@@ -375,7 +547,7 @@ test("question answers bypass queue default and queued words do not hide the pen
             questionBar.onAnswer("确认");
             await settle();
         });
-        expect(conversationRequests[1]).toMatchObject({ mode: "interject", replyToQuestionId: "desktop:4", request: { prompt: "确认" } });
+        expect(conversationRequests[1]).toMatchObject({ mode: "interject", replyToQuestionId: "desktop:4", inheritRunConfiguration: true, request: { prompt: "确认" } });
     } finally {
         await mounted.close();
     }
@@ -904,7 +1076,7 @@ test("after leaving the canvas the composer is disabled and no request carries t
             await settle();
         });
         expect(composer.disabled).toBe(true);
-        expect(composer.placeholder).toBe("进入画布后使用 Agent");
+        expect(composer.placeholder).toContain("画布素材为只读参考");
         const readsBefore = reads.length;
         await act(async () => {
             composer.onSubmit();
@@ -922,7 +1094,7 @@ test("after leaving the canvas the composer is disabled and no request carries t
         expect(conversationRequests).toHaveLength(0);
         // 离开画布后不再按旧画布轮询会话目录。
         expect(reads.length).toBe(readsBefore);
-        expect(mounted.host.textContent).toContain("进入画布后使用 Agent");
+        expect(mounted.host.textContent).toContain("画布素材为只读参考");
     } finally {
         await mounted.close();
     }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -13,13 +14,15 @@ import (
 	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
+	"yingce/backend/internal/skills"
 )
 
 type AgentConversationMessageRequest struct {
-	Mode              string            `json:"mode"`
-	ExpectedRunID     string            `json:"expectedRunId"`
-	ReplyToQuestionID string            `json:"replyToQuestionId,omitempty"`
-	Request           CloudAgentRequest `json:"request"`
+	Mode                    string            `json:"mode"`
+	ExpectedRunID           string            `json:"expectedRunId"`
+	ReplyToQuestionID       string            `json:"replyToQuestionId,omitempty"`
+	InheritRunConfiguration bool              `json:"inheritRunConfiguration,omitempty"`
+	Request                 CloudAgentRequest `json:"request"`
 }
 type AgentMessageReceipt struct {
 	MessageID      string `json:"messageId"`
@@ -112,7 +115,7 @@ func (s *Service) SendAgentConversationMessage(userID, conversationID string, in
 	if input.Mode != "interject" && input.Mode != "queue" {
 		return nil, BadAuthRequest("发送方式无效")
 	}
-	if err := validateCloudAgentRequest(&input.Request); err != nil {
+	if err := validateAgentMessageRequest(&input); err != nil {
 		return nil, err
 	}
 	if err := validateCloudAgentID(input.ExpectedRunID, "当前轮次", 80); err != nil {
@@ -125,10 +128,18 @@ func (s *Service) SendAgentConversationMessage(userID, conversationID string, in
 	if err != nil {
 		return nil, err
 	}
-	if _, err = s.repo.CanvasProjectForUser(userID, input.Request.CanvasID); err != nil {
+	definition, err := s.ResolveAgentDefinition(agentBusinessScope(input.Request).Type, input.Request.AgentDefinitionID)
+	if err != nil {
 		return nil, agentMessageError(err)
 	}
-	raw, err := json.Marshal(input)
+	if _, err = s.authorizeAgentDefinition(definition, userID, input.Request); err != nil {
+		return nil, agentMessageError(err)
+	}
+	fingerprintInput := input
+	if agentBusinessScope(input.Request).Type == "canvas" {
+		fingerprintInput.Request.Scope = nil
+	}
+	raw, err := json.Marshal(fingerprintInput)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +150,9 @@ func (s *Service) SendAgentConversationMessage(userID, conversationID string, in
 	}
 	row := &model.AgentQueuedMessage{ID: "am" + strings.TrimPrefix(cloudAgentID(userID, input.Request.IdempotencyKey), "ag"), UserID: userID, CanvasID: input.Request.CanvasID, ConversationID: conversationID, IdempotencyKey: input.Request.IdempotencyKey, Fingerprint: hex.EncodeToString(digest[:]), Mode: input.Mode, RequestJSON: string(requestJSON), Prompt: input.Request.Prompt, ReplyToQuestionID: input.ReplyToQuestionID}
 	err = s.repo.WithAgentConversation(userID, conversationID, func(tx *repository.Repository, q *model.AgentConversationQueue, latest *model.CloudAgentExecution) error {
+		if latest.AgentDefinitionID != "" && latest.AgentDefinitionID != definition.ID {
+			return kernel.Forbidden("Agent 配置与会话归属不一致")
+		}
 		return enqueueAgentConversationMessage(tx, userID, conversationID, input, policy, row, q, latest)
 	})
 	if err != nil {
@@ -151,6 +165,24 @@ func (s *Service) SendAgentConversationMessage(userID, conversationID string, in
 	}
 	s.wakeAgentMessages()
 	return s.agentMessageReceipt(userID, conversationID, row.ID)
+}
+
+func validateAgentMessageRequest(input *AgentConversationMessageRequest) error {
+	if !input.InheritRunConfiguration {
+		return validateCloudAgentRequest(&input.Request)
+	}
+	incoming := input.Request
+	input.Request = CloudAgentRequest{
+		CanvasID: incoming.CanvasID, Scope: incoming.Scope, AgentDefinitionID: incoming.AgentDefinitionID,
+		Prompt: incoming.Prompt, IdempotencyKey: incoming.IdempotencyKey, FocusNodeIDs: incoming.FocusNodeIDs,
+		PermissionMode: "read_only",
+	}
+	for _, validate := range []func(*CloudAgentRequest) error{validateAgentBusinessScope, validateCloudAgentRequestBasics, validateCloudAgentRequestFocus} {
+		if err := validate(&input.Request); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // enqueueAgentConversationMessage runs inside the conversation lock: it replays
@@ -168,6 +200,10 @@ func enqueueAgentConversationMessage(tx *repository.Repository, userID, conversa
 	if !errors.Is(lookup, gorm.ErrRecordNotFound) {
 		return lookup
 	}
+	immediateInterjection, err := agentMessageSkillDelivery(latest, &input, row)
+	if err != nil {
+		return err
+	}
 	if err := checkAgentMessageQuestion(tx, userID, conversationID, input, row, q, latest); err != nil {
 		return err
 	}
@@ -175,7 +211,6 @@ func enqueueAgentConversationMessage(tx *repository.Repository, userID, conversa
 	if err != nil {
 		return err
 	}
-	immediateInterjection := input.Mode == "interject" && cloudAgentAcceptsInterjection(latest.Status)
 	incoming := len(row.RequestJSON) + len(row.Prompt) + len(row.Fingerprint)
 	if immediateInterjection {
 		incoming = len(row.Fingerprint)
@@ -204,14 +239,60 @@ func enqueueAgentConversationMessage(tx *repository.Repository, userID, conversa
 	return nil
 }
 
+func agentMessageSkillDelivery(latest *model.CloudAgentExecution, input *AgentConversationMessageRequest, row *model.AgentQueuedMessage) (bool, error) {
+	if input.Mode != "interject" || !cloudAgentAcceptsInterjection(latest.Status) {
+		return false, nil
+	}
+	if input.InheritRunConfiguration {
+		return true, nil
+	}
+	needsRun, err := agentMessageNeedsNewSkillRun(latest, input.Request.SkillIDs)
+	if needsRun && input.ReplyToQuestionID == "" {
+		input.Mode, row.Mode = "queue", "queue"
+	}
+	return !needsRun, err
+}
+
+func agentMessageNeedsNewSkillRun(latest *model.CloudAgentExecution, skillIDs []string) (bool, error) {
+	if len(skillIDs) == 0 {
+		return false, nil
+	}
+	var frozen struct {
+		Skills []cloudAgentSkill `json:"skills"`
+	}
+	if err := json.Unmarshal([]byte(latest.StateJSON), &frozen); err != nil {
+		return false, err
+	}
+	for _, id := range skillIDs {
+		if !slices.ContainsFunc(frozen.Skills, func(skill cloudAgentSkill) bool {
+			return skill.ID == id && skill.Source == skills.SkillSourceUser
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // checkAgentMessageQuestion checks the expected turn and canvas, the pending
 // question gate, answer staleness and the interjection length limit.
 func checkAgentMessageQuestion(tx *repository.Repository, userID, conversationID string, input AgentConversationMessageRequest, row *model.AgentQueuedMessage, q *model.AgentConversationQueue, latest *model.CloudAgentExecution) error {
 	if latest.ID != input.ExpectedRunID {
 		return repository.ErrCloudAgentStaleParent
 	}
-	if latest.CanvasID != input.Request.CanvasID {
-		return kernel.Forbidden("不能跨画布追加 Agent 消息")
+	if latest.ScopeType != "" &&
+		(AgentBusinessScope{Type: latest.ScopeType, ID: latest.ScopeID}) != agentBusinessScope(input.Request) {
+		return kernel.Forbidden("不能跨业务对象追加 Agent 消息")
+	}
+	// Queue locking loads the bounded execution row without its transcript.
+	// Only the persisted request is needed to check the immutable business ID.
+	var state struct {
+		Request CloudAgentRequest `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(latest.StateJSON), &state); err != nil {
+		return kernel.BadAuthRequest("Agent 会话业务范围无法读取")
+	}
+	if agentBusinessScope(state.Request) != agentBusinessScope(input.Request) {
+		return kernel.Forbidden("不能跨业务对象追加 Agent 消息")
 	}
 	if q.AwaitingQuestionID != "" && input.Mode == "interject" && (input.ReplyToQuestionID != q.AwaitingQuestionID || q.QuestionRunID != latest.ID) {
 		return repository.ErrAgentMessageQuestionPending
@@ -231,8 +312,25 @@ func checkAgentMessageQuestion(tx *repository.Repository, userID, conversationID
 	if input.Mode == "interject" && cloudAgentAcceptsInterjection(latest.Status) && utf8.RuneCountInString(row.Prompt) > cloudAgentInterjectionMaxRunes {
 		return BadAuthRequest("插话内容超过 4000 字，请改为排队")
 	}
+	if input.InheritRunConfiguration {
+		return storeInheritedAgentMessageRequest(row, state.Request, input.Request)
+	}
 	return nil
 }
+
+func storeInheritedAgentMessageRequest(row *model.AgentQueuedMessage, frozen, incoming CloudAgentRequest) error {
+	frozen.Prompt = incoming.Prompt
+	frozen.IdempotencyKey = incoming.IdempotencyKey
+	if incoming.FocusNodeIDs != nil {
+		frozen.FocusNodeIDs = incoming.FocusNodeIDs
+	}
+	raw, err := json.Marshal(frozen)
+	if err == nil {
+		row.RequestJSON = string(raw)
+	}
+	return err
+}
+
 func (s *Service) agentMessageReceipt(userID, conversationID, id string) (*AgentMessageReceipt, error) {
 	row, err := s.repo.AgentQueuedMessage(userID, conversationID, id)
 	if err != nil {
@@ -293,6 +391,17 @@ func (s *Service) UpdateAgentQueuedMessage(userID, conversationID, id string, in
 				return repository.ErrAgentMessageQuestionPending
 			}
 			if cloudAgentAcceptsInterjection(latest.Status) {
+				var request CloudAgentRequest
+				if err := json.Unmarshal([]byte(row.RequestJSON), &request); err != nil {
+					return err
+				}
+				needsRun, err := agentMessageNeedsNewSkillRun(latest, request.SkillIDs)
+				if err != nil {
+					return err
+				}
+				if needsRun {
+					return creationConflict("该消息包含新选技能，需等待当前轮次完成后发送")
+				}
 				if utf8.RuneCountInString(row.Prompt) > cloudAgentInterjectionMaxRunes {
 					return BadAuthRequest("插话内容超过 4000 字")
 				}

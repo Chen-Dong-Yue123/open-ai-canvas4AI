@@ -69,6 +69,10 @@ func cloudAgentAdvertisedTool(state *cloudAgentRuntime, name string) (map[string
 	if state == nil || name == "" {
 		return nil, false
 	}
+	if state.Capabilities != nil && state.Capabilities.DirectoryVersion != 0 &&
+		(state.Capabilities.Tools[name] == 0 || !cloudAgentToolAdvertisedForRun(state, name)) {
+		return nil, false
+	}
 	if state.DisclosureVersion >= cloudAgentToolDisclosureVersion {
 		found := false
 		for _, advertised := range state.AdvertisedToolNames {
@@ -110,7 +114,7 @@ func cloudAgentPreflightBatch(state *cloudAgentRuntime, calls []cloudAgentCall) 
 	for index, call := range calls {
 		schema, advertised := cloudAgentAdvertisedTool(state, call.Function.Name)
 		// 工具表为空（旧检查点或测试构造的状态）时不拿"没下发"当罪证，退回平台工具集判断。
-		if !advertised && len(state.Canonical.Tools) == 0 {
+		if !advertised && len(state.Canonical.Tools) == 0 && state.Capabilities == nil {
 			advertised = cloudAgentPlatformToolNames()[call.Function.Name]
 		}
 		admission := cloudAgentAdmitCall(state, call, schema, advertised, seenCalls, categoryAdmitted)
@@ -135,14 +139,14 @@ func cloudAgentAdmitCall(state *cloudAgentRuntime, call cloudAgentCall, schema m
 	admission := cloudAgentCallAdmission{CallID: call.ID, Allowed: true}
 	switch {
 	case cloudAgentLegacyStoryboardTool(name):
-		admission = cloudAgentRejectCall(call, cloudAgentAdmissionInvalidOutput, "tool", "旧分镜工具已退役；使用 storyboard，action=read/split/resplit/update/lock/unlock。新表通过 canvas_apply_ops 创建 script 并写入剧情后调用 split")
+		admission = cloudAgentRejectCall(call, cloudAgentAdmissionInvalidOutput, "tool", "旧分镜工具已退役；使用 storyboard，action=read/write_rows/update/lock/unlock")
 	case !advertised:
 		issue, message := cloudAgentUnadvertisedToolAdmission(state, name)
 		admission = cloudAgentRejectCall(call, issue, "", message)
 	case !cloudAgentToolInScope(state, name):
 		// 上一个同类错误的自动纠错进入收紧档：本步只开放修复所需的工具。
 		admission = cloudAgentRejectCall(call, cloudAgentAdmissionInvalidOutput, "", "上一步的同类错误尚未修正，本步只开放修复所需的工具（"+strings.Join(state.ToolScope, "、")+"）；请先用它们改正后再继续")
-	case !cloudAgentToolAllowed(state.Request, name):
+	case !cloudAgentRunAllowsTool(state, name):
 		admission = cloudAgentRejectCall(call, cloudAgentAdmissionPermission, "", "工具未获本轮权限授权")
 	case call.ID != "" && seenCalls[call.ID]:
 		admission = cloudAgentRejectCall(call, cloudAgentAdmissionDuplicateCall, "callId", "同一批里 callId 重复：「"+truncateRunes(call.ID, 60)+"」；本步只执行第一次出现的调用")
@@ -185,7 +189,7 @@ func cloudAgentUnadvertisedToolAdmission(state *cloudAgentRuntime, name string) 
 	if !cloudAgentPlatformToolNames()[name] {
 		return cloudAgentAdmissionInvalidOutput, "模型调用了不存在的工具" + label + "，本步已拒绝；请只使用当前工具表里列出的工具"
 	}
-	if state == nil || !cloudAgentToolAllowed(state.Request, name) {
+	if state == nil || !cloudAgentRunAllowsTool(state, name) {
 		return cloudAgentAdmissionPermission, "工具" + label + "未获本轮权限或能力授权"
 	}
 	if !cloudAgentToolInScope(state, name) {

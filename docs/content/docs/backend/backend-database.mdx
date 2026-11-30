@@ -1,6 +1,6 @@
 ---
 title: 后端数据库
-description: 影策后端核心持久化表与状态边界
+description: 造境文档后端核心持久化表与状态边界
 ---
 
 ## 邮件发送记录与消费日报订阅（Schema 99）
@@ -106,6 +106,22 @@ description: 影策后端核心持久化表与状态边界
 | `billing_orders.cache_write_tokens` / `api_call_logs.cache_write_tokens` | 本次写入提示词缓存的输入 Token | 已计入 `input_tokens`；结算时普通输入 = `input_tokens - cached_tokens - cache_write_tokens` |
 
 调用日志把各协议 usage 归一为同一口径：`input_tokens` 含缓存命中和缓存写入。Anthropic 原生 usage 的 `input_tokens` 不含 `cache_read_input_tokens` 与 `cache_creation_input_tokens`，写日志时补齐为总输入；百炼与 OpenRouter 的缓存写入分别读 `prompt_tokens_details.cache_creation_input_tokens` 和 `cache_write_tokens`。Token 预授权按输入价与缓存写入价中较高者估算全部输入 Token。
+
+## Agent 共享偏好、业务会话与唤醒（Schema 108–110）
+
+版本 108 `agent_shared_preferences_scope_memory` 为隔离 Agent 运行增加三张表。SQLite 与 PostgreSQL 均按同一迁移记录执行，保留旧账户提示词和记忆，旧正文无需回填。
+
+| 表 | 归属和用途 |
+| --- | --- |
+| `user_agent_shared_preferences` | 用户主键。保存语言、语气、详略、格式和 `revision`，更新按 revision 条件写入 |
+| `agent_scope_memories` | `(user_id, scope_type, scope_id)` 主键。保存业务长期记忆的条目、序号和修订，只有 Agent 配置开启业务记忆时读取 |
+| `agent_scope_memory_writes` | 业务记忆归属加 `run_id`、`call_id`。记忆变更和回执一起提交，调用重投时返回原回执 |
+
+隔离快照由现有 Run 状态保存。升级先使用匹配后端版本的迁移命令再启动后端。旧后端按自身 schema 版本检查数据库，发布前需演练关闭准入并保留新版本的读取、取消和排空路径。
+
+版本 109 `agent_conversation_scope` 为 `cloud_agent_executions` 和 `cloud_agent_pi_sessions` 增加 `scope_type`、`scope_id`、`agent_definition_id`、`agent_context_version`。会话目录索引 `idx_cloud_agent_scope_directory` 按用户、业务、配置及时间分页。迁移根据持久化请求核对归属。矛盾或缺失的记录保留供账户历史查看，旧上下文标记为不可续聊。
+
+版本 110 `agent_wake_notification` 在 PostgreSQL 的 `agent_wake_events` 上安装语句级 INSERT 触发器，提交时发送空载荷通知。SQLite 只登记迁移，不创建触发器。通知不是事件存储；事件表、游标、计数器锁和生产者事务均保持不变。
 
 ## Agent 记忆文件列补齐（Schema 77）
 
@@ -495,6 +511,8 @@ docker compose -f docker-compose.deploy.yml up -d backend web
 
 Agent 默认技能的修订号保存在 `system_settings` 的 `agent_skill_defaults_revision` 键。键 `agent_skill_defaults_platform_seeded` 保存启动时已补种为默认技能的平台技能 ID（JSON 字符串数组），管理员移除这些默认技能后不再补回。两者复用既有表，不新增结构迁移。
 
+后台默认技能的业务适用范围使用 `agent_skill_defaults.scope` 现有列，取值为 `global`、`canvas` 或 `drama`。同一后台配置中的技能 ID 唯一，所有范围共用一个 revision。
+
 规范化技能包保存在后端数据目录的 `skill-packages/<skill-id>/<version-id>.zip`，数据库只保存索引和版本指针。上传 ZIP 时强制校验 `SKILL.md`、路径越界、软链接、重复路径、文件数量和解压大小；GitHub 技能保存公开仓库、分支、子目录和提交 SHA，后台每 6 小时检查一次开启自动更新的技能，并记录最近检查、同步时间及失败状态。
 
 ## 提示词模板
@@ -686,3 +704,51 @@ Schema 85 新增 `platform_task_events` 与 `platform_event_counters`，以及 `
 ### 参考素材发送策略
 
 渠道默认策略保存于 `system_settings` 的 `channel_media_transport:<channelId>`，与渠道编辑在同一事务提交；未提交字段保持已有值。模型覆盖保存在已有 `capability_config_json.mediaTransport`。字段 `image`、`audio`、`video` 分别支持 `inherit`、`protocol`、`url`、`base64`；不新增数据表、列或迁移版本。渠道复制、导入导出保留策略，不包含素材签名或凭证。执行时由后端重新读取管理员配置，客户端任务不能覆盖系统渠道策略。
+## 独立素材账本（yingce_schema_migrations）
+
+官方素材库、素材推荐与角色快照走一张独立账本，不占用主 schema_migrations 版本号；表名与 4 步语义与上游 v1.8.6 一致，已应用的 Studio 库可原样对应。迁移声明在 ackend/internal/database/migrations_yingce.go，模型在 ackend/internal/model/models_official_asset.go。
+
+| 版本 | 迁移 | 内容 |
+| --- | --- | --- |
+| 1 | official_assets | 新建 official_assets、official_asset_imports；导入去重键 (scope, owner_id, official_asset_id) |
+| 2 | official_asset_recommendations | 新建 official_asset_recommendations |
+| 3 | official_character_snapshots | 素材与推荐侧的角色快照列 |
+| 4 | official_recommendation_consent | 推荐的授权版本与时间列 |
+
+- 与主账本**在同一个事务里推进**（inishSchemaMigration），失败一起回滚。
+- RequireSchemaVersion 同时校验两个账本：缺账本、版本落后或领先、名称/校验和不一致都拒绝启动。
+- 官方素材只存元数据与
+esource_id，文件继续走现有 Resource 与对象存储，不复制媒体、不给 ssets 加 scope。
+- OfficialAsset.DeletedAt 是普通 *time.Time，GORM 不会自动过滤；用户侧查询必须显式写 deleted_at IS NULL，管理侧按状态显式处理。
+
+## Studio 二开扩展与上游缺口（Schema 111–129）
+
+世界预演分支把 Studio 二开的 5 项迁移接在 fork v110 之后，版本号只追加，不改写 v1–v110。迁移声明在 `backend/internal/database/migrations_zzzz_studio_port.go`，模型在 `backend/internal/model/models_studio_port.go`。
+
+| 版本 | 迁移 | 内容 |
+| --- | --- | --- |
+| 111 | `studio_membership` | 新建 `membership_grants`、`membership_contents`；会员授权按订单唯一定位，内容正文不序列化 |
+| 112 | `studio_invitations` | 新建 `invitations`、`invitation_uses`；只存邀请码摘要，一个用户只能使用一次邀请码 |
+| 113 | `studio_special_invited_pricing` | 给 `users`、`billing_orders`、`invitations`、`invitation_uses` 补 `pricing_tier`，历史行归一到 `standard` |
+| 114 | `studio_content_moderation` | 给 `resources` 补 `moderation_blocked`、`evidence_held`（默认 false），新建 `moderation_cases`、`moderation_events` |
+| 115 | `supplier_bill_reconciliation` | 新建 `supplier_bill_reconciliations`，`(channel_id, provider_request_id, bill_reference)` 唯一 |
+| 116 | `studio_membership_purchase_columns` | 给 `topup_products`、`payment_orders` 补 `membership_tier`、`membership_days`；历史行为空串与 0 |
+| 117 | `studio_migration_progress` | 新建 `studio_migration_runs`、`studio_migration_batches`；只由 `migrate-studio` 维护的导入运行与按表进度 |
+| 118 | `channel_websites` | 新建 `channel_websites`、`channel_catalog_snapshots`、`channel_protocol_selections`；给 `model_channels` 补 `website_id` 与索引，并把系统渠道按上游规则归并到站点 |
+| 119 | `api_log_generation_content` | 给 `api_call_logs` 补 `generation_content_json`；历史行为 NULL，不伪造留档 |
+| 120 | `site_traffic_events` | 新建 `site_traffic_events`；只存匿名摘要与服务端接收时刻，无 IP/UA/完整 URL |
+| 121 | `creation_conversation_history` | 新建 `creation_conversations`、`creation_conversation_messages`、`creation_conversation_resources`；主键均含 `user_id` |
+| 122 | `wechat_oauth` | 给 `o_auth_states` 补 `purpose`、`client_id`、`profile_json`；历史行为 NULL，不回填 |
+| 123 | `agent_mcp_connections` | 新建 `mcp_server_templates`、`mcp_connections`、`mcp_tool_executions`；写入 2 个内置目录模板（只含参数定义，不含凭据） |
+| 124 | `mcp_tenant_boundaries` | 新建 `mcp_connection_grants`、`mcp_storage_usages`；**重置全部已有连接**（禁用、清空工具与策略、revision+1），保留凭据与回执，并按字节口径初始化各用户用量 |
+| 125 | `drama_cast_styles_import` | 给 `drama_casts` 补画风三列与来源关联两列；历史 NULL 归一为空串；建「同一来源角色只能对应一行」的部分唯一索引 |
+| 126 | `ark_private_asset_binding_identity` | 保证 `ark_private_asset_bindings` 上的唯一索引是「两列 + unique」的正确形态；形态不对就删掉重建 |
+| 127 | `agent_storage_limits` | 新建 `agent_storage_usages`，按用户聚合 Agent 存储字节 |
+| 128 | `image_usage_billing` | 给 `channel_model_price_tiers`（2 列）、`billing_orders`（5 列）、`logical_models`（1 列）补图片用量计价列；历史订单保持空/0，不回填猜测价格 |
+| 129 | `canvas_unified_text_nodes` | 不改表结构：把退役展示节点（markdown/html/svg/chart/compare）合并为统一文本节点，重写画布本体、历史快照、Agent 变更前快照与创作批准基线 |
+
+- Studio 的同名 v72 迁移顺带建了 `topup_products`、`payment_orders`；这两张表在本仓库由 v5 建立，因此 v111 只建会员两表，不重复迁移既有表。
+- `pricing_tier` 只有 `standard` 与 `special_invited` 两个合法值；空值或未知值按标准档处理，不改变任何历史金额。计费与报价仍由服务端判定。
+- `moderation_blocked` 为真表示资源受隔离保护：拒绝新引用，保留已有引用；`evidence_held` 只影响证据清理时机，不对外序列化。
+- 迁移对缺失表跳过（部分升级库），重复执行不重复登记；`CurrentSchemaVersion` 随之为 129。
+- 回退旧代码不会删除这些表与列；旧代码不读取它们，行为保持原样。需要移除时先备份，再按 v129→v111 逆序删除，并同步回退 `CurrentSchemaVersion`。

@@ -7,15 +7,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"yingce/backend/internal/kernel"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/service"
 )
 
 const (
-	internalAgentWireVersion      = "canvas-pi-wire/v4"
+	internalAgentWireVersion      = "canvas-pi-wire/v7"
 	internalAgentPiSDKVersion     = "0.87.1"
 	internalAgentSessionFormat    = "3"
 	internalAgentProtocolMismatch = "Pi Agent worker protocol version mismatch"
@@ -32,6 +32,7 @@ func RegisterInternalAgentRoutes(r *gin.Engine, svc *service.Service) {
 	if err := svc.SeedAgentWorker(); err != nil {
 		panic("agent worker bootstrap failed: " + err.Error())
 	}
+	svc.StartAgentWakeListener()
 	group := r.Group("/internal-agent")
 	group.Use(internalAgentAuth(svc))
 	registerInternalAgentWorkerRoutes(group, svc)
@@ -49,11 +50,17 @@ func internalAgentAuth(svc *service.Service) gin.HandlerFunc {
 		provided := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
 		if c.Param("id") != "" || strings.HasPrefix(c.Request.URL.Path, "/internal-agent/runs/") {
 			epoch, err := strconv.ParseInt(c.GetHeader("X-Agent-Session-Epoch"), 10, 64)
-			workerID, workerErr := svc.AgentRunGrantWorker(provided)
-			if err != nil || workerErr != nil || workerID != c.GetHeader("X-Agent-Identity") || !svc.ValidateAgentRunGrant(provided, c.GetHeader("X-Agent-User-ID"), c.Param("id"), c.GetHeader("X-Agent-Worker-ID"), epoch) {
+			workerID, leased := svc.CheckAgentRunGrant(provided, c.GetHeader("X-Agent-User-ID"), c.Param("id"), c.GetHeader("X-Agent-Worker-ID"), epoch)
+			if err != nil || workerID == "" || workerID != c.GetHeader("X-Agent-Identity") {
 				c.AbortWithStatus(http.StatusUnauthorized)
 				return
 			}
+			if !leased {
+				c.Abort()
+				failService(c, kernel.AgentLeaseLost("Pi Agent 运行租约已失效"))
+				return
+			}
+			c.Set("agentWorkerID", workerID)
 		} else {
 			workerID := c.GetHeader("X-Agent-Identity")
 			worker, err := svc.AuthenticateAgentWorker(workerID, provided)
@@ -79,51 +86,7 @@ func internalAgentAuth(svc *service.Service) gin.HandlerFunc {
 
 // registerInternalAgentWorkerRoutes Worker 级接口：事件流、配置与容量上报。
 func registerInternalAgentWorkerRoutes(group *gin.RouterGroup, svc *service.Service) {
-	group.GET("/events", func(c *gin.Context) {
-		after, err := strconv.ParseInt(firstAgentCursor(c), 10, 64)
-		if err != nil || after < 0 {
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
-		}
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
-		c.Header("X-Accel-Buffering", "no")
-		c.Writer.WriteHeader(http.StatusOK)
-		c.Writer.Flush()
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		heartbeat := time.NewTicker(25 * time.Second)
-		defer heartbeat.Stop()
-		for {
-			events, err := svc.PiWakeEventsForWorker(after, c.GetString("agentWorkerUserID"))
-			if err != nil {
-				return
-			}
-			for _, event := range events {
-				body, err := json.Marshal(event)
-				if err != nil {
-					return
-				}
-				if _, err = c.Writer.Write([]byte("id: " + strconv.FormatInt(event.Sequence, 10) + "\ndata: " + string(body) + "\n\n")); err != nil {
-					return
-				}
-				after = event.Sequence
-			}
-			if len(events) > 0 {
-				c.Writer.Flush()
-			}
-			select {
-			case <-c.Request.Context().Done():
-				return
-			case <-ticker.C:
-			case <-heartbeat.C:
-				if _, err := c.Writer.Write([]byte(": heartbeat\n\n")); err != nil {
-					return
-				}
-				c.Writer.Flush()
-			}
-		}
-	})
+	group.GET("/events", agentWakeStream(svc))
 	group.GET("/config", func(c *gin.Context) {
 		setting, err := svc.AgentSchedulerConfig()
 		if err != nil {
@@ -251,14 +214,8 @@ func registerInternalAgentRunRoutes(group *gin.RouterGroup, svc *service.Service
 			failService(c, err)
 			return
 		}
-		provided := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-		workerID, err := svc.AgentRunGrantWorker(provided)
-		if err != nil {
-			c.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
 		epoch, _ := strconv.ParseInt(c.GetHeader("X-Agent-Session-Epoch"), 10, 64)
-		token, err := svc.IssueAgentRunGrant(workerID, c.GetHeader("X-Agent-Worker-ID"), c.GetHeader("X-Agent-User-ID"), c.Param("id"), epoch)
+		token, err := svc.IssueAgentRunGrant(c.GetString("agentWorkerID"), c.GetHeader("X-Agent-Worker-ID"), c.GetHeader("X-Agent-User-ID"), c.Param("id"), epoch)
 		if err != nil {
 			failService(c, err)
 			return

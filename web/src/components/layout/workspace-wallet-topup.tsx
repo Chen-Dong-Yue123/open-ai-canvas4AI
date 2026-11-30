@@ -1,10 +1,11 @@
-import { Button, Skeleton } from "antd";
-import { Check, CircleAlert, Coins, FolderOpen, HardDrive } from "lucide-react";
+import { Button, Input, Skeleton } from "antd";
+import { Check, CircleAlert, Coins, Crown, FolderOpen, HardDrive } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import { PaymentBrandIcon } from "@/components/payment-brand-icons";
 import { formatCredits } from "@/constant/credits";
+import { parseTopupAmount } from "@/lib/direct-credit-topup";
 import { currentLocale, translate } from "@/i18n";
 import { accountStorageMeter, accountStorageStateMessage, formatStorageCapacity, formatStorageDate, formatStorageDuration } from "@/lib/account-storage-usage";
 import { estimatePaymentCharge, type PaymentOption } from "@/lib/payment-options";
@@ -21,6 +22,7 @@ export type TopupCategory = "all" | TopupProductKind;
 const KIND_META: Record<TopupProductKind, { key: string; icon: typeof Coins }> = {
     credits: { key: "account.wallet.topup.kinds.credits", icon: Coins },
     storage: { key: "account.wallet.topup.kinds.storage", icon: HardDrive },
+    membership: { key: "account.wallet.topup.kinds.membership", icon: Crown },
 };
 
 const SALE_TIME_FORMAT: Intl.DateTimeFormatOptions = { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" };
@@ -167,6 +169,8 @@ export function WalletTopupPanel({
     storageUsage,
     storageGrants,
     onCleanAssets,
+    customAmount,
+    onCustomAmountChange,
 }: {
     loading: boolean;
     products: TopupProduct[];
@@ -186,6 +190,8 @@ export function WalletTopupPanel({
     storageUsage?: AccountFileStorageUsage;
     storageGrants: UserStorageGrant[];
     onCleanAssets: () => void;
+    customAmount?: string;
+    onCustomAmountChange?: (value: string) => void;
 }) {
     const { t } = useTranslation();
     const groupsRef = useRef<HTMLDivElement>(null);
@@ -210,11 +216,13 @@ export function WalletTopupPanel({
     }
 
     const byKind: Record<TopupProductKind, TopupProduct[]> = {
-        credits: products.filter((item) => item.kind !== "storage"),
+        credits: products.filter((item) => item.kind === "credits"),
         storage: products.filter((item) => item.kind === "storage"),
+        membership: products.filter((item) => item.kind === "membership"),
     };
     // 只展示有商品的分类；存储分类即使没有商品也展示容量信息，便于用户先清理。
-    const kinds = (["credits", "storage"] as const).filter((kind) => byKind[kind].length || kind === "storage");
+    const kinds = (["credits", "storage", "membership"] as const).filter((kind) => byKind[kind].length || kind === "storage" || (kind === "credits" && customAmount !== undefined));
+    const customFen = parseTopupAmount(customAmount || "");
     const selectedKind = selectedProduct ? KIND_META[selectedProduct.kind] : null;
     const SelectedIcon = selectedKind?.icon;
     const selectedOption = paymentOptions.find((option) => option.key === selectedOptionKey);
@@ -228,12 +236,32 @@ export function WalletTopupPanel({
             <div ref={groupsRef} className="wallet-topup-groups">
                 {kinds.map((kind) => (
                     <TopupGroup key={kind} kind={kind} products={byKind[kind]} selectedProductId={selectedProduct?.id || ""} onSelectProduct={onSelectProduct}>
+                        {kind === "credits" && customAmount !== undefined ? (
+                            <div className="wallet-topup-custom">
+                                <label htmlFor="wallet-custom-yuan">充值金额（元）</label>
+                                <Input
+                                    id="wallet-custom-yuan"
+                                    inputMode="decimal"
+                                    maxLength={8}
+                                    prefix="¥"
+                                    placeholder="输入 1～10,000 元"
+                                    value={customAmount}
+                                    status={customAmount && customFen === null ? "error" : undefined}
+                                    onChange={(event) => onCustomAmountChange?.(event.target.value)}
+                                    onFocus={() => onCustomAmountChange?.(customAmount)}
+                                    aria-describedby="wallet-custom-result"
+                                />
+                                <span id="wallet-custom-result" aria-live="polite">
+                                    {customFen !== null ? `到账 ${formatCredits(customFen * 10_000)} 平台 Token` : customAmount ? "请输入 1～10,000 元，最多两位小数" : "1 元 = 1,000 平台 Token"}
+                                </span>
+                            </div>
+                        ) : null}
                         {kind === "storage" ? <StorageSummary usage={storageUsage} grants={storageGrants} onCleanAssets={onCleanAssets} /> : null}
                     </TopupGroup>
                 ))}
             </div>
 
-            {products.length ? (
+            {products.length || customAmount !== undefined ? (
                 <footer className="wallet-topup-checkout">
                     <div className={cn("wallet-topup-checkout-summary", selectedProduct && `is-${selectedProduct.kind}`)}>
                         {selectedProduct && SelectedIcon ? (

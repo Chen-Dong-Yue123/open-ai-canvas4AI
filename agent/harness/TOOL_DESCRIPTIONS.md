@@ -28,7 +28,7 @@ summary 必填，内容为给用户的最终答复全文。通过后持久化回
 
 ## storyboard
 
-统一分镜工具。read 默认返回 Markdown 分镜表，同时保留 view、rows、offset、rowIds、fields 和 missingAnyFields 的结构化读取能力。本工具可被画布 Agent 设置的"分镜表工具"开关关闭，未提供时按能力缺口如实说明；可用 storyboard-md 技能在 Markdown 节点写分镜，不伪装分镜表。split 整表提交服务端拆镜任务；resplit 只重拆连续且未锁定的 rowIds，request 尽量使用用户原话。服务端自己读取剧情、风格要求、角色、画布素材和前后镜头，不要手填分镜行。split/resplit 返回 submitted/taskId，任务完成后在下一步以系统通知告知写回结果；需要结果才能继续时调用 wait_generations，恢复后重新 read。update 和资产/产物 action 使用真实 rowId 与 snapshotHash；lock/unlock 管理镜头保护，锁定镜头不能被其他写 action 修改。拆镜是文本任务：三种模型选择凭证可以完全省略，服务端回退本轮运行的文本模型并回执 modelFallback：true；需要指定时 selectionId、logicalModelId、channelId+channelModelKey 三选一互斥，且必须是文本模型，混用或用图像模型凭证都会在预检被拒。model_list 只返回生成媒体的模型目录，不要拿图像模型凭证调用 split/resplit。update 可用 updates:[{rowId,patch}] 做逐行不同的少量修改。所有写动作拒绝锁定行，只有 unlock 例外；共享引用涉及锁定行也拒绝。完成通知和 task_get 返回新行←旧行对应关系。拆镜和媒体都在同一运行的下一模型步骤通知，不另起用户轮次、不打断流式响应。
+统一分镜工具。read 返回原表、快照、分页与素材引用。当前会话的拆镜在 ask_user 获得用户明确确认后使用 write_rows，传原 nodeId、最新 snapshotHash、稳定 operationId，并按需传 updates:[{rowId,patch}]、newRows、removeRowIds，一次写回原表。newRows 提供 durationSeconds 和镜头创作说明；updates 保留已有素材、产物和行 ID。只能按原顺序删除无关联、未锁定、无任务占用的末尾行。局部方案只更新指定行。写失败或冲突时核对最新 read，再报告实际状态。update 和资产/产物 action 继续使用真实行 ID 与快照；lock/unlock 管理锁定。分镜表工具关闭时说明能力缺口。split/resplit 保留给明确要求服务端拆镜的旧流程，回执为 submitted/taskId，需结果时 wait_generations；模型选择可省略，显式选择必须是文本模型。
 
 ## spawn_subagent
 
@@ -65,7 +65,7 @@ nodeId 指定当前画布图片节点或角色卡绑定图，服务端读取资�
 
 ## director
 
-导演台唯一工具。read 只读：无 sceneId/nodeId 返回场景目录，指定后返回场景、坐标、snapshotHash 和工作站 nodeId。create_scene 按 template 建白模场景并绑定可打开导演台的视频节点。apply_patch 用 patch.operations 做受限语义修改，须带 read 的 expectedSceneHash，禁止原始 JSON/URL/storage key；角色绑定须同时给 characterAssetId、characterVersionId、referenceNodeId，分别取 canvas_get_state 角色卡的 character.assetId、character.versionId 与节点 id。preview 让浏览器导演台录制白模视频，运行等待回传；status=completed 才有 videoResourceId，reason=director_viewport_unavailable 表示页面未打开或超时，可请用户打开导演台后重试。写入与 preview 按权限审批并自动打开导演台；只读模式仅 read。
+导演台唯一工具。read 只读：无 sceneId/nodeId 返回目录，指定后返回场景、坐标、snapshotHash 与 nodeId。create_scene 按 template 建场景并绑定导演台节点。apply_patch 用 operations 做受限修改，须带 expectedSceneHash；角色绑定同时给 characterAssetId、characterVersionId、referenceNodeId，分别取角色卡的 character.assetId、character.versionId 与节点 id。preview 录制白模；completed 才有 videoResourceId，viewport_unavailable 时可重试。写入与 preview 按权限审批并自动打开导演台，只读仅 read。
 
 ## canvas_create_character
 
@@ -77,7 +77,7 @@ nodeId 指定当前画布图片节点或角色卡绑定图，服务端读取资�
 
 ## canvas_apply_ops
 
-基于最新 snapshotHash 原子编辑，每批最多20项，需 type+id。use_media_version 给 media_versions 的版本 id 切换当前媒体，已是当前版本即成功；锁定 media_version_locked、上传中或首次生成中 media_version_loading（可稍后重试；原位生成新版本期间可切换，切换后新结果只进历史）、版本不存在或无媒体 media_version_missing。extract_media_version 给 versionId 和新 nodeId，把该版取出为右侧独立节点（无版本历史和任务绑定）。均无生成费用。add_node 必填 nodeType，仅另给 title/content/x/y；尺寸样式用后续 update_node.patch。delete_node 清理引用保留素材；duplicate_node 给 sourceNodeId 和副本ID；set_parent 改容器归属，parentId 空串解除，精确位置须回读。replace_text 给唯一 match/replacement；排序数组含全部ID一次。引用写 generationSpec.referenceBindings/inputBindings，分镜用专用工具。归档用 usageStatus=archived，可给 usageNote/supersededByNodeId；恢复 active。不写任意 metadata、托管标记、任务状态或 URL。update_node 的 patch 在 schema 里只完整列出 title、content、prompt、composerContent，其余字段只给类型；改其他字段前先用 canvas_list_node_types(nodeType) 读该类型的字段合同，字段或取值不对会按字段报错。
+按 snapshotHash 原子编辑。add_node 只填 nodeType、title/content/x/y，其他字段用 update_node.patch，先查 canvas_list_node_types。delete_node 保留素材。set_parent 的 parentId 空串解除归属。replace_text 要求 match 唯一。排序传全部 ID 各一次。引用写 generationSpec.referenceBindings/inputBindings，分镜用专用工具。归档或恢复用 usageStatus=archived/active。不写任意 metadata、托管标记、任务状态或 URL。use_media_version 切换已有版本，extract_media_version 用已有 versionId 和新 nodeId 生成独立节点，两者无生成费。生成中切换版本后，新结果仅进历史。
 
 ## canvas_arrange_nodes
 
@@ -413,11 +413,11 @@ add/replace 必填：一两句话，跨会话仍成立
 
 ## generate_media_batch
 
-一次审批批量生成同模式占位节点。items 传节点 ID，提示词与参考取自节点。审批卡列明细、积分、并发和重试额度，批准后逐条提交回写，结束返回回执。先以相同参数调用 canvas_preflight，视频依赖关键帧时先生成关键帧。
+一次审批批量生成同模式占位节点。items 传节点 ID，提示词与参考取自节点。先用相同模型选择和条目调用 canvas_preflight。审批列积分、并发与重试额度，批准后逐条提交回写。视频依赖关键帧时先生成关键帧。
 
 ## media_batch_control
 
-在已批准额度内操作。continue 放行试跑余项。retry 重跑已结束项，可改 prompt，规格保持批准值，成功项在旁新建节点。cancel 取消未提交项。status 查看进度。
+批准额度只限当前运行。continue 放行试跑余项；retry 在原规格内重跑，可改 prompt；cancel 取消未提交项；status 查进度。新轮改单项用 generate_media 的 intent=new_version，整批需新批准。
 
 ## canvas_build_board
 
@@ -425,4 +425,4 @@ add/replace 必填：一两句话，跨会话仍成立
 
 ## canvas_preflight
 
-批量只读检查，参数同 generate_media_batch。检查节点、提示词、参考就绪与 @ 标签。带模型时无扣费核对能力、报价与预算，返回失败/警告数及逐条问题。
+批量只读检查：节点、提示词、参考、@ 标签。可传与 generate_media_batch 相同的模型选择，无扣费核对能力、报价与预算。

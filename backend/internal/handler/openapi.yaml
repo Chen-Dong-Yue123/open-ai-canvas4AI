@@ -41,6 +41,65 @@ tags:
   - name: drama
     description: 短剧自动制作与精修画布
 paths:
+  /admin/provider-balances:
+    get:
+      tags: [admin]
+      summary: 读取上游余额监控（仅管理员）
+      description: 返回已保存的余额快照及配置状态，不返回密钥或令牌。
+      responses:
+        "200":
+          description: 业务信封 data 为上游余额视图数组。
+        "401":
+          description: 未登录。
+        "403":
+          description: 需要管理员权限。
+  /admin/provider-balances/{id}:
+    patch:
+      tags: [admin]
+      summary: 更新上游余额监控配置（仅管理员）
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channelId: { type: string }
+                mode: { type: string, enum: [auto, manual] }
+                threshold: { type: number, minimum: 0 }
+                thresholdUnit: { type: string }
+                accountToken: { type: string, writeOnly: true, maxLength: 4096 }
+                accountUserId: { type: string, maxLength: 20 }
+                clearAccountToken: { type: boolean }
+                manualAmount: { type: number, nullable: true }
+                manualUnit: { type: string }
+      responses:
+        "200":
+          description: 业务信封 data 为更新后的上游余额视图。
+        "400":
+          description: 参数或渠道关联无效。
+        "403":
+          description: 需要管理员权限。
+  /admin/provider-balances/{id}/refresh:
+    post:
+      tags: [admin]
+      summary: 刷新上游余额（仅管理员）
+      description: 查询固定的上游只读接口，使用 60 秒缓存，不调用生成模型。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 业务信封 data 为余额视图，包含同步状态和失败说明。
+        "403":
+          description: 需要管理员权限。
   /admin/ecommerce/skills/install:
     post:
       tags: [admin]
@@ -175,6 +234,364 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /admin/api-logs/{id}/supplier-bills:
+    get:
+      tags: [admin]
+      summary: 管理员读取某次上游调用下已登记的供应商账单对账记录
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: data 为对账记录数组，含 channelId、providerRequestId、billReference、evidenceSha256、currency、actualCostMicros、estimatedCostMicros、estimateAvailable、note、actorId 与 createdAt }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [admin]
+      summary: 管理员登记一条供应商账单对账；同一渠道、请求号与账单号重复登记返回 409，历史不可覆盖
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency]
+              properties:
+                providerRequestId: { type: string, maxLength: 160, description: 留空时取调用日志的 requestId }
+                billReference: { type: string, maxLength: 120 }
+                evidenceSha256: { type: string, description: 原始文件 SHA-256，64 位十六进制，可选 }
+                currency: { type: string, description: 3 位字母代码，例如 CNY }
+                actualCostMicros: { type: integer, minimum: 0 }
+                estimatedCostMicros: { type: integer, minimum: 0 }
+                estimateAvailable: { type: boolean }
+                note: { type: string, maxLength: 500 }
+      responses:
+        "200": { description: data 为已登记的对账记录 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/invitations:
+    get:
+      tags: [admin]
+      summary: 管理员分页读取注册邀请码列表（列表仅返回管理信息）
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200": { description: "data 为 items 与 total；items 含 label、pricingTier、maxUses、usedCount、expiresAt、revokedAt" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [admin]
+      summary: 管理员创建注册邀请码；明文邀请码只在本响应返回一次
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, maxUses, expiresInDays]
+              properties:
+                label: { type: string, maxLength: 120 }
+                pricingTier: { type: string, enum: [standard, special_invited], description: 留空为 standard }
+                maxUses: { type: integer, minimum: 1, maximum: 1000 }
+                expiresInDays: { type: integer, minimum: 1, maximum: 365 }
+      responses:
+        "200": { description: "data 为 invitation 与 code；code 形如 ST- 加 48 位十六进制，之后无法再取回" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/invitations/{id}/uses:
+    get:
+      tags: [admin]
+      summary: 管理员读取某个邀请码的使用明细
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: data 为使用明细数组，含 userId、pricingTier、createdAt }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/invitations/{id}/revoke:
+    post:
+      tags: [admin]
+      summary: 管理员撤销邀请码；已撤销的邀请码再次撤销返回 404
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "data 为 revoked 布尔值" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /abuse/contact:
+    get:
+      tags: [moderation]
+      summary: 读取公示的举报邮箱与电话（无需登录）
+      responses:
+        "200": { description: "data 为 reportEmail 与 reportPhone 两个字符串" }
+  /abuse/reports:
+    post:
+      tags: [moderation]
+      summary: 提交举报；同一举报人 24 小时内最多 20 条，超出返回 429
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category, description]
+              properties:
+                category: { type: string, enum: [illegal, sexual, violence, fraud, privacy, copyright, other] }
+                description: { type: string, description: 5-4000 字 }
+                location: { type: string, maxLength: 1000, description: 与 resourceId 至少要填一个 }
+                contact: { type: string, maxLength: 200 }
+                resourceId: { type: string, maxLength: 36 }
+                evidenceIds: { type: array, maxItems: 6, items: { type: string } }
+      responses:
+        "200": { description: "data 为新建的举报记录" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /abuse/my:
+    get:
+      tags: [moderation]
+      summary: 读取本人提交的举报；列表不含证据、快照与举报人字段
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200": { description: "data 为 items、total、page、limit" }
+        "401": { $ref: "#/components/responses/Error" }
+  /abuse/evidence:
+    post:
+      tags: [moderation]
+      summary: 上传举报证据（multipart，20MB 以内），返回的资源编号可填入 evidenceIds
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "200": { description: "data 为上传后的资源" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /admin/moderation/settings:
+    get:
+      tags: [admin, moderation]
+      summary: 读取举报联系方式与巡查设置
+      responses:
+        "200": { description: "data 为 reportEmail、reportPhone、responsiblePerson、patrolIntervalHours" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [admin, moderation]
+      summary: 保存举报联系方式与巡查设置；巡查间隔 1-168 小时
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reportEmail: { type: string, maxLength: 200 }
+                reportPhone: { type: string, maxLength: 50 }
+                responsiblePerson: { type: string, maxLength: 80 }
+                patrolIntervalHours: { type: integer, minimum: 1, maximum: 168 }
+      responses:
+        "200": { description: "data 为保存后的设置" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/moderation/patrols:
+    get:
+      tags: [admin, moderation]
+      summary: 读取最近 30 条巡查记录
+      responses:
+        "200": { description: "data 为巡查事件数组" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [admin, moderation]
+      summary: 记录一次巡查（5-4000 字）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, description: 巡查范围、发现与处理情况 }
+      responses:
+        "200": { description: "data 为 saved 布尔值" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/moderation/cases:
+    get:
+      tags: [admin, moderation]
+      summary: 分页读取全部举报；可按状态筛选
+      parameters:
+        - { in: query, name: status, schema: { type: string, enum: [pending, processing, resolved, dismissed] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200": { description: "data 为 items、total、page、limit" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/moderation/cases/{id}:
+    get:
+      tags: [admin, moderation]
+      summary: 读取举报详情、处置事件与资源隔离状态
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "data 为 case、events、blocked" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/moderation/cases/{id}/actions:
+    post:
+      tags: [admin, moderation]
+      summary: 处置举报；version 必须与当前记录一致，否则返回 409
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, action, note]
+              properties:
+                version: { type: integer, minimum: 1 }
+                action: { type: string, enum: [processing, resolve, dismiss, note, bind, quarantine, release, reported] }
+                note: { type: string, description: 至少 3 字 }
+                publicReply: { type: string, maxLength: 2000, description: 结案时必填 }
+                resourceId: { type: string, maxLength: 36 }
+                destination: { type: string, maxLength: 200 }
+                reference: { type: string, maxLength: 200 }
+      responses:
+        "200": { description: "data 为处置后的详情" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/moderation/cases/{id}/resources/{resourceId}:
+    get:
+      tags: [admin, moderation]
+      summary: 管理员读取举报证据文件；仅限该审核记录关联的资源，且每次读取都记事件
+      description: 这是对隔离的有意旁路，不重定向到公共 CDN 或签名地址，不做缓存。
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: resourceId, required: true, schema: { type: string } }
+        - { in: header, name: Range, schema: { type: string } }
+      responses:
+        "200": { description: 证据文件字节流 }
+        "206": { description: 分段响应 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/moderation/cases/{id}/export:
+    post:
+      tags: [admin, moderation]
+      summary: 导出举报记录用于人工核查，并追加导出的处置事件
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "data 为举报详情" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /membership:
+    get:
+      tags: [membership]
+      summary: 读取当前用户会员等级、到期时间与全部授权记录
+      responses:
+        "200": { description: "data 为 tier、expiresAt、grants、serverTime" }
+        "401": { $ref: "#/components/responses/Error" }
+  /membership/contents:
+    get:
+      tags: [membership]
+      summary: 读取已启用的会员内容目录；不返回正文
+      responses:
+        "200": { description: "data 为 contents 数组" }
+        "401": { $ref: "#/components/responses/Error" }
+  /membership/contents/{id}:
+    get:
+      tags: [membership]
+      summary: 读取会员内容正文；未启用或等级不足时拒绝
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "data 为内容元数据与 content 正文" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/membership/contents:
+    get:
+      tags: [admin, membership]
+      summary: 管理员读取全部会员内容目录（含未启用，仍不含正文）
+      responses:
+        "200": { description: "data 为 contents 数组" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [admin, membership]
+      summary: 管理员新建会员内容；正文最大 200 KB
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, tier, content]
+              properties:
+                title: { type: string, maxLength: 120 }
+                summary: { type: string, maxLength: 500 }
+                tier: { type: string, enum: [creator, pro] }
+                content: { type: string, maxLength: 200000 }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "data 为保存后的内容元数据" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/membership/contents/{id}:
+    put:
+      tags: [admin, membership]
+      summary: 管理员更新会员内容；不存在返回 404
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, tier, content]
+              properties:
+                title: { type: string, maxLength: 120 }
+                summary: { type: string, maxLength: 500 }
+                tier: { type: string, enum: [creator, pro] }
+                content: { type: string, maxLength: 200000 }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "data 为保存后的内容元数据" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /agent/quote:
     post:
       tags: [ecommerce-agent]
@@ -1842,12 +2259,15 @@ paths:
   /agent/conversations:
     get:
       tags: [agent]
-      summary: 读取当前用户在画布中参与的 Agent 对话
-      description: 只读目录，不创建运行或调用模型。按最新轮 createdAt、id 倒序；即使对话后来换绑画布，latestRunId、status、revision、cleanupPending 仍来自该对话全局最新一轮。仅返回当前登录用户的记录，画布必须属于当前用户。
+      summary: 按业务对象和 Agent 配置列出当前用户的会话
+      description: 提供 scopeType 和 scopeId，或使用旧版 canvasId 参数。省略 agentDefinitionId 时采用服务端默认配置。目录按最新轮 createdAt、id 倒序。
       parameters:
+        - $ref: "#/components/parameters/AgentScopeType"
+        - $ref: "#/components/parameters/AgentScopeID"
+        - $ref: "#/components/parameters/AgentDefinitionID"
         - in: query
           name: canvasId
-          required: true
+          description: 兼容画布客户端。与显式范围并用时必须一致。
           schema: { type: string, maxLength: 80 }
         - in: query
           name: limit
@@ -1858,12 +2278,16 @@ paths:
           schema: { type: string, maxLength: 512 }
       responses:
         "200":
-          description: 信封 data 为 items（id、canvasId、title、latestRunId、status、revision、cleanupPending、archived、createdAt、updatedAt）和可选 nextCursor；archived 为 true 时移除本地历史入口，不加载正文；没有记录时 items 为空数组
+          description: 信封 data 为 items（id、canvasId、scope、agentDefinitionId、resumable、title、latestRunId、status、revision、cleanupPending、archived、createdAt、updatedAt）和可选 nextCursor。resumable 为 false 的存量会话仅供查看。
         "400":
           description: 画布 ID、limit 或分页游标无效
         "404":
           description: 画布不存在或不属于当前用户
   /agent/conversations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     delete:
       tags: [agent]
       summary: 从历史列表移除当前用户的 Agent 对话
@@ -1879,10 +2303,14 @@ paths:
         "404":
           description: 对话不存在或不属于当前用户
   /agent/conversations/{id}/runs:
+    parameters:
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     get:
       tags: [agent]
       summary: 按时间顺序恢复当前用户的完整 Agent 对话轮次
-      description: 仅返回当前用户、同一 conversationId 的不可变轮次，包含跨页面换绑画布后的轮次。按 createdAt、id 升序分页；每轮默认带尾部事件窗口，完整事件使用运行详情 fromStart 和 sinceSeq 分页读取。读取不恢复执行或重复调用工具。
+      description: 返回同一会话的不可变轮次，按 createdAt、id 升序分页。业务入口同时核验业务范围与配置身份。账户历史按当前用户校验，存量只读历史可保留。
       parameters:
         - in: path
           name: id
@@ -1922,6 +2350,9 @@ paths:
   /agent/runs/{id}:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     get:
       tags: [agent]
       summary: 读取当前用户的 Agent 轮次
@@ -1951,6 +2382,9 @@ paths:
   /agent/runs/{id}/messages:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     post:
       tags: [agent]
       summary: 从服务端父轮历史创建新轮次
@@ -1968,6 +2402,9 @@ paths:
   /agent/runs/{id}/interjections:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     post:
       tags: [agent]
       summary: 向正在运行的 Agent 轮次插入一句话
@@ -1995,6 +2432,9 @@ paths:
   /agent/runs/{id}/cancel:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     post:
       tags: [agent]
       summary: 取消当前用户的 Agent 轮次
@@ -2046,6 +2486,9 @@ paths:
   /agent/runs/{id}/approvals/{approvalId}/decision:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
       - name: approvalId
         in: path
         required: true
@@ -2093,6 +2536,9 @@ paths:
   /agent/runs/{id}/events:
     parameters:
       - $ref: "#/components/parameters/AgentRunID"
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
     get:
       tags: [agent]
       summary: Agent 运行事件回放与持续订阅
@@ -2703,6 +3149,15 @@ paths:
           $ref: "#/components/responses/Envelope"
         "403":
           $ref: "#/components/responses/Error"
+  /auth/settings:
+    get:
+      tags: [auth]
+      security: []
+      summary: 获取公开登录与注册设置
+      description: data.invitationRequired 表示普通账号注册是否要求邀请码。首个管理员初始化时返回 false。
+      responses:
+        "200":
+          $ref: "#/components/responses/Envelope"
   /auth/session:
     get:
       tags: [auth]
@@ -3356,6 +3811,9 @@ paths:
           $ref: "#/components/responses/PlatformError"
   /agent/conversations/{id}/queue/{messageId}:
     parameters:
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
       - { in: path, name: id, required: true, schema: { type: string, maxLength: 80 } }
       - { in: path, name: messageId, required: true, schema: { type: string, maxLength: 80 } }
     patch:
@@ -3393,6 +3851,9 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /agent/conversations/{id}/queue:
     parameters:
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
       - { in: path, name: id, required: true, schema: { type: string, maxLength: 80 } }
     get:
       tags: [agent]
@@ -3423,6 +3884,9 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /agent/conversations/{id}/messages:
     parameters:
+      - $ref: "#/components/parameters/AgentScopeType"
+      - $ref: "#/components/parameters/AgentScopeID"
+      - $ref: "#/components/parameters/AgentDefinitionID"
       - { in: path, name: id, required: true, schema: { type: string, maxLength: 80 } }
     post:
       tags: [agent]
@@ -3490,7 +3954,7 @@ paths:
                 systemPrompt:
                   type: string
                   maxLength: 12000
-                  description: 直接注入后续新建运行的系统上下文，不改变平台权限和审批规则
+                  description: 保存历史账户设置。新隔离运行不自动注入这段正文
                 revision:
                   type: integer
                   minimum: 0
@@ -3500,6 +3964,35 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /agent/settings/shared-preferences:
+    get:
+      tags: [agent]
+      summary: 读取当前账户的结构化输出偏好与 revision
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "401": {$ref: "#/components/responses/Error"}
+    put:
+      tags: [agent]
+      summary: 按 revision 替换账户共享输出偏好，省略偏好字段时清空该字段
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: {type: integer, format: int64, minimum: 0}
+                language: {type: string, maxLength: 12, description: "语言标签，例如 zh-CN。空值跟随本轮输入"}
+                tone: {type: string, enum: ["", neutral, professional, casual]}
+                verbosity: {type: string, enum: ["", concise, balanced, detailed]}
+                format: {type: string, enum: ["", auto, prose, bullets]}
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "409": {description: "agent_preferences_conflict，重新读取当前 revision 后再保存"}
   /agent/runs/{id}/subagents:
     get:
       tags: [agent]
@@ -3569,9 +4062,13 @@ paths:
   /agent/skill-defaults:
     get:
       tags: [agent]
-      summary: 读取全局默认技能摘要（登录即可）
+      summary: 读取新会话的有效默认技能摘要（登录即可）
+      parameters:
+        - {name: scopeType, in: query, schema: {type: string, default: canvas}, description: Agent 的业务类型，如 canvas 或 drama}
+        - {name: agentDefinitionId, in: query, schema: {type: string}, description: 省略时使用该业务的默认 Agent 配置}
       responses:
-        "200": {description: 信封 data 为 count 与按 position 排序的 skills，每项只含 skillId、skillName；仅启用项，不含正文或管理员版本详情}
+        "200": {description: 信封 data 为 count 与按 position 排序的 skills，每项只含 skillId、skillName；仅返回该配置适用的启用项}
+        "400": {description: 业务或 Agent 配置无效，或默认技能引用失效}
         "401": {description: 未登录}
   /admin/agent/skill-defaults:
     get:
@@ -3579,7 +4076,7 @@ paths:
       summary: 读取管理员 Agent 默认技能配置
       responses:
         "200":
-          description: 信封 data 包含 revision、items（skillId、skillName、skillVersionId、versionLabel、position、enabled、status、fileCount、totalBytes）、totalFiles、totalBytes、contextEstimateBytes；合计仅统计启用项，上下文预估为技能包整体读入的保守上限
+          description: 信封 data 包含 revision、items（skillId、skillName、skillVersionId、versionLabel、scope、position、enabled、status、fileCount、totalBytes）、totalFiles、totalBytes、contextEstimateBytes；合计仅统计启用项，上下文预估仅统计索引
         "401": {description: 未登录}
         "403": {description: 需要管理员权限}
     put:
@@ -3602,6 +4099,7 @@ paths:
                     properties:
                       skillId: {type: string}
                       skillVersionId: {type: string}
+                      scope: {type: string, enum: [global, canvas, drama], default: global}
                       position: {type: integer}
                       enabled: {type: integer, enum: [0, 1]}
       responses:
@@ -5681,6 +6179,21 @@ components:
       required: true
       schema:
         type: string
+    AgentScopeType:
+      in: query
+      name: scopeType
+      description: 注册的业务类型。业务调用与 scopeId 一起传入。
+      schema: { type: string, maxLength: 40 }
+    AgentScopeID:
+      in: query
+      name: scopeId
+      description: 当前用户有权访问的业务对象 ID。
+      schema: { type: string, maxLength: 80 }
+    AgentDefinitionID:
+      in: query
+      name: agentDefinitionId
+      description: 会话绑定的 Agent 配置身份。省略时解析本业务默认配置。
+      schema: { type: string, maxLength: 80 }
   securitySchemes:
     sessionCookie:
       type: apiKey
@@ -6243,6 +6756,20 @@ components:
       additionalProperties: false
       required: [canvasId, prompt, permissionMode, contextScope, budget, idempotencyKey]
       properties:
+        scope:
+          type: object
+          additionalProperties: false
+          required: [type, id]
+          properties:
+            type: {type: string, enum: [canvas, drama]}
+            id: {type: string, maxLength: 80}
+        agentDefinitionId:
+          type: string
+          maxLength: 80
+          description: 当前业务已注册的配置身份。省略时使用服务端默认配置
+        dramaEpisodeId:
+          type: string
+          maxLength: 36
         canvasId:
           type: string
           maxLength: 80
@@ -6275,7 +6802,7 @@ components:
           maxItems: 16
           items:
             type: string
-          description: 用户为对话固定或在本条消息里点名的技能；其余已安装且 agentMode=auto 的技能由 Agent 按技能目录自动发现
+          description: Agent 配置允许时，选择当前账户已安装和启用的技能
         contextScope:
           type: array
           maxItems: 1
@@ -6382,6 +6909,7 @@ components:
         mode: { type: string, enum: [interject, queue] }
         expectedRunId: { type: string, maxLength: 80 }
         replyToQuestionId: { type: string, maxLength: 160 }
+        inheritRunConfiguration: { type: boolean, description: 沿用当前轮次配置，消息只提供剧情、焦点和幂等键等投递数据 }
         request:
           $ref: "#/components/schemas/CloudAgentRequest"
     PlatformErrorEnvelope:

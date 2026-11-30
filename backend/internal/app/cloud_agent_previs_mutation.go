@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -24,6 +25,9 @@ const (
 	cloudAgentPrevisDocumentLimit = 1 << 20
 	cloudAgentPrevisTextLimit     = 160
 )
+
+// cloudAgentPrevisAspectRatios 与前端 PREVIS_ASPECT_RATIOS 同序；未设置时按 9:16。
+var cloudAgentPrevisAspectRatios = []string{"auto", "2.39:1", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 
 type cloudAgentPrevisSceneCreateArgs struct {
 	CanvasSnapshotHash string `json:"canvasSnapshotHash"`
@@ -52,6 +56,7 @@ type cloudAgentPrevisPatchOperation struct {
 	ParentID  *string `json:"parentId"`
 	Visible   *bool   `json:"visible"`
 	Pose      string  `json:"pose"`
+	Motion    string  `json:"motion"`
 
 	CharacterAssetID   *string `json:"characterAssetId"`
 	CharacterVersionID *string `json:"characterVersionId"`
@@ -70,11 +75,14 @@ type cloudAgentPrevisPatchOperation struct {
 	PathSpeed    string      `json:"pathSpeed"`
 	StartDelay   *float64    `json:"startDelay"`
 	OrientToPath *bool       `json:"orientToPath"`
+	// object_motion_path_set：pathId 引用用户画的参考轨迹（scene.paths 的标签或 ID）。
+	PathID *string `json:"pathId"`
 
 	CameraID    *string  `json:"cameraId"`
 	Duration    *float64 `json:"duration"`
 	FPS         *int     `json:"fps"`
 	ShotSize    string   `json:"shotSize"`
+	AspectRatio string   `json:"aspectRatio"`
 	CameraMove  string   `json:"cameraMove"`
 	Prompt      *string  `json:"prompt"`
 	FocalLength *float64 `json:"focalLength"`
@@ -89,6 +97,45 @@ type cloudAgentPrevisPatchOperation struct {
 	EnvironmentIntensity *float64 `json:"environmentIntensity"`
 	GridVisible          *bool    `json:"gridVisible"`
 	ActiveShotID         *string  `json:"activeShotId"`
+
+	// kind=prop：目录道具；kind=layout：程序化布景。白名单见 cloud_agent_previs_catalog.go。
+	PropID         string   `json:"propId"`
+	Variant        *int     `json:"variant"`
+	LayoutTemplate string   `json:"layoutTemplate"`
+	Seed           *int     `json:"seed"`
+	Size           *float64 `json:"size"`
+	Density        *float64 `json:"density"`
+	Crowd          *bool    `json:"crowd"`
+	// 参数化组件参数（building 的 floors/width/style…）；键与范围见 cloud_agent_previs_params.go。
+	Params map[string]any `json:"params"`
+
+	// object_array_add：批量摆放同一道具。
+	Count   *int     `json:"count"`
+	Pattern string   `json:"pattern"`
+	Spacing *float64 `json:"spacing"`
+	Columns *int     `json:"columns"`
+	Facing  string   `json:"facing"`
+	Vary    *float64 `json:"vary"`
+
+	// actor_travel：A→B 位移；起终点可用右键标记点标签或 pathPoints。
+	TravelStyle string   `json:"travelStyle"`
+	FromMarker  *string  `json:"fromMarker"`
+	ToMarker    *string  `json:"toMarker"`
+	Height      *float64 `json:"height"`
+
+	// camera_move：运镜手法与跟拍 / 环绕主体；参数走 params，白名单见 cloud_agent_previs_camera.go。
+	// recipe 与 technique 二选一：按大师手法表一次展开成多段运镜，见 cloud_agent_previs_camera_recipes.go。
+	Technique string  `json:"technique"`
+	Recipe    string  `json:"recipe"`
+	SubjectID *string `json:"subjectId"`
+
+	// world_update：时间、天气、远景、地面范围；worldEnabled=false 关闭世界环境。
+	TimeOfDay    *float64 `json:"timeOfDay"`
+	Weather      string   `json:"weather"`
+	Ground       string   `json:"ground"`
+	GroundSize   *int     `json:"groundSize"`
+	Horizon      *bool    `json:"horizon"`
+	WorldEnabled *bool    `json:"worldEnabled"`
 }
 
 type cloudAgentPrevisMutationPlan struct {
@@ -106,11 +153,11 @@ type cloudAgentPrevisMutationPlan struct {
 func cloudAgentPrevisPatchOperationSchema() map[string]any {
 	vec3 := map[string]any{"type": "array", "minItems": 3, "maxItems": 3, "items": map[string]any{"type": "number"}}
 	properties := map[string]any{
-		"type":               map[string]any{"type": "string", "enum": []string{"scene_update", "shot_add", "shot_update", "shot_remove", "object_add", "object_update", "object_remove", "object_keyframe_upsert", "object_keyframe_remove", "object_motion_path_set", "object_motion_path_clear", "camera_add", "camera_update", "camera_remove", "camera_keyframe_upsert", "camera_keyframe_remove", "light_add", "light_update", "light_remove"}},
+		"type":               map[string]any{"type": "string", "enum": []string{"scene_update", "world_update", "object_array_add", "actor_travel", "camera_move", "camera_move_remove", "shot_add", "shot_update", "shot_remove", "object_add", "object_update", "object_remove", "object_keyframe_upsert", "object_keyframe_remove", "object_motion_path_set", "object_motion_path_clear", "actor_motion_add", "actor_motion_remove", "camera_add", "camera_update", "camera_remove", "camera_keyframe_upsert", "camera_keyframe_remove", "light_add", "light_update", "light_remove"}},
 		"id":                 map[string]any{"type": "string", "maxLength": 80, "description": "目标或新建资源 ID"},
 		"name":               map[string]any{"type": "string", "maxLength": cloudAgentPrevisTextLimit},
 		"title":              map[string]any{"type": "string", "maxLength": cloudAgentPrevisTextLimit},
-		"kind":               map[string]any{"type": "string", "enum": []string{"primitive", "actor"}},
+		"kind":               map[string]any{"type": "string", "enum": []string{"prop", "layout", "actor", "primitive"}},
 		"primitive":          map[string]any{"type": "string", "enum": []string{"box", "sphere", "cylinder", "plane", "character"}},
 		"archetype":          map[string]any{"type": "string", "enum": []string{"adult", "child", "elderly", "man", "woman", "monster"}, "description": "演员体型原型"},
 		"characterAssetId":   map[string]any{"type": "string", "maxLength": 120, "description": "角色绑定：canvas_get_state 角色卡的 character.assetId；与 characterVersionId、referenceNodeId 三者必须同时提供"},
@@ -118,6 +165,7 @@ func cloudAgentPrevisPatchOperationSchema() map[string]any {
 		"referenceNodeId":    map[string]any{"type": "string", "maxLength": 120, "description": "角色绑定：该角色卡节点 id；三者必须同时提供"},
 		"characterName":      map[string]any{"type": "string", "maxLength": cloudAgentPrevisTextLimit},
 		"pose":               map[string]any{"type": "string", "enum": []string{"stand", "sit", "walk", "run", "wave", "think", "fight", "kick", "throw", "push", "reach", "arms_crossed", "phone", "bow", "kneel_single", "kneel_double", "lean", "squat", "hands_hips", "neutral", "t_pose"}, "description": "演员姿态"},
+		"motion":             map[string]any{"type": "string", "enum": cloudAgentPrevisMotionIDs, "description": "actor_motion_add 动作；time=开始秒，duration=时长，intensity=幅度0.2-2；remove 用 keyframeId 传动作 id"},
 		"color":              map[string]any{"type": "string", "maxLength": 9, "pattern": `^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`, "description": "十六进制颜色"},
 		"parentId":           map[string]any{"type": "string", "maxLength": 80},
 		"visible":            map[string]any{"type": "boolean"},
@@ -128,15 +176,17 @@ func cloudAgentPrevisPatchOperationSchema() map[string]any {
 		"target":               vec3,
 		"keyframeId":           map[string]any{"type": "string", "maxLength": 120},
 		"time":                 map[string]any{"type": "number", "minimum": 0, "maximum": 60},
-		"easing":               map[string]any{"type": "string", "enum": []string{"step", "linear", "smooth"}},
+		"easing":               map[string]any{"type": "string", "enum": []string{"step", "linear", "smooth", "ease_in", "ease_out"}},
 		"pathPoints":           map[string]any{"type": "array", "minItems": 2, "maxItems": 64, "items": vec3},
 		"pathSpeed":            map[string]any{"type": "string", "enum": []string{"slow", "walk", "run"}},
+		"pathId":               map[string]any{"type": "string", "maxLength": 80},
 		"startDelay":           map[string]any{"type": "number", "minimum": 0, "maximum": 60},
 		"orientToPath":         map[string]any{"type": "boolean"},
 		"cameraId":             map[string]any{"type": "string", "maxLength": 80},
 		"duration":             map[string]any{"type": "number", "minimum": 0.1, "maximum": 60},
 		"fps":                  map[string]any{"type": "integer", "minimum": 1, "maximum": 60},
 		"shotSize":             map[string]any{"type": "string", "enum": []string{"extreme_wide", "wide", "full", "medium", "close_up", "extreme_close_up"}},
+		"aspectRatio":          map[string]any{"type": "string", "enum": cloudAgentPrevisAspectRatios},
 		"cameraMove":           map[string]any{"type": "string", "enum": []string{"static", "push_in", "pull_out", "pan_left", "pan_right", "tilt_up", "tilt_down", "orbit_left", "orbit_right", "handheld"}},
 		"prompt":               map[string]any{"type": "string", "maxLength": 2000},
 		"focalLength":          map[string]any{"type": "number", "minimum": 1, "maximum": 300},
@@ -148,7 +198,34 @@ func cloudAgentPrevisPatchOperationSchema() map[string]any {
 		"background":           map[string]any{"type": "string", "maxLength": 32},
 		"environmentIntensity": map[string]any{"type": "number", "minimum": 0, "maximum": 100},
 		"gridVisible":          map[string]any{"type": "boolean"},
-		"activeShotId":         map[string]any{"type": "string", "maxLength": 80},
+		"activeShotId":         map[string]any{"type": "string", "maxLength": 80, "description": "切换当前预览镜头；shot_update 与 scene_update 都支持"},
+		"propId":               map[string]any{"type": "string", "maxLength": 40},
+		"variant":              map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
+		"layoutTemplate":       map[string]any{"type": "string", "enum": cloudAgentPrevisLayoutIDs},
+		"seed":                 map[string]any{"type": "integer", "minimum": 0, "maximum": 999999999},
+		"size":                 map[string]any{"type": "number", "minimum": 50, "maximum": 1200},
+		"density":              map[string]any{"type": "number", "minimum": 0.2, "maximum": 1},
+		"crowd":                map[string]any{"type": "boolean"},
+		"timeOfDay":            map[string]any{"type": "number", "minimum": 0, "maximum": 24},
+		"weather":              map[string]any{"type": "string", "enum": cloudAgentPrevisWeathers},
+		"ground":               map[string]any{"type": "string", "enum": cloudAgentPrevisGroundTypes},
+		"groundSize":           map[string]any{"type": "integer", "enum": []int{1000, 2000, 4000}},
+		"horizon":              map[string]any{"type": "boolean"},
+		"worldEnabled":         map[string]any{"type": "boolean"},
+		"params":               map[string]any{"type": "object"},
+		"count":                map[string]any{"type": "integer", "minimum": 1, "maximum": cloudAgentPrevisArrayMax},
+		"pattern":              map[string]any{"type": "string", "enum": []string{"line", "grid", "ring", "scatter"}},
+		"spacing":              map[string]any{"type": "number", "minimum": 0.2, "maximum": 500},
+		"columns":              map[string]any{"type": "integer", "minimum": 1, "maximum": 30},
+		"facing":               map[string]any{"type": "string", "enum": []string{"same", "center", "outward"}},
+		"vary":                 map[string]any{"type": "number", "minimum": 0, "maximum": 1},
+		"travelStyle":          map[string]any{"type": "string", "enum": cloudAgentPrevisTravelStyles},
+		"fromMarker":           map[string]any{"type": "string", "maxLength": 8},
+		"toMarker":             map[string]any{"type": "string", "maxLength": 8},
+		"height":               map[string]any{"type": "number", "minimum": 0, "maximum": 50},
+		"technique":            map[string]any{"type": "string", "maxLength": 24},
+		"recipe":               map[string]any{"type": "string", "maxLength": 32},
+		"subjectId":            map[string]any{"type": "string", "maxLength": 80},
 	}
 	return map[string]any{"type": "object", "properties": properties, "required": []string{"type", "id"}, "additionalProperties": false}
 }
@@ -427,6 +504,17 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 	if err := cloudAgentPrevisFiniteInRange(numberValue(scene["environmentIntensity"], math.NaN()), "环境光强度", 0, 100); err != nil {
 		return err
 	}
+	if world, ok := scene["world"].(map[string]any); ok {
+		if err := cloudAgentPrevisValidateWorld(world); err != nil {
+			return err
+		}
+	}
+	if err := cloudAgentPrevisValidateMarkersAndTravels(scene); err != nil {
+		return err
+	}
+	if err := cloudAgentPrevisValidateSketchPaths(scene); err != nil {
+		return err
+	}
 	objects := creationMaps(scene["objects"])
 	cameras := creationMaps(scene["cameras"])
 	lights := creationMaps(scene["lights"])
@@ -457,8 +545,28 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 		if err := cloudAgentPrevisValidateText(stringValue(object["name"]), "导演对象名称", cloudAgentPrevisTextLimit, true); err != nil {
 			return err
 		}
-		if err := cloudAgentPrevisValidateEnum(stringValue(object["kind"]), "导演对象类型", "primitive", "model", "actor", "billboard"); err != nil {
-			return err
+		if err := cloudAgentPrevisValidateEnum(stringValue(object["kind"]), "导演对象类型", "primitive", "model", "actor", "billboard", "prop", "layout"); err != nil {
+			// 整场景校验：任何一个对象不合法都会拒绝整次补丁，必须指明是哪个对象，否则 Agent 会误以为是自己要改的对象有问题。
+			return BadAuthRequest(fmt.Sprintf("场景中的对象 %s（%s）类型 %q 不受当前服务支持；这不是本次操作对象的问题，请把错误原样告知用户（可能需要更新后端）", id, truncateRunes(stringValue(object["name"]), 40), stringValue(object["kind"])))
+		}
+		if stringValue(object["kind"]) == "prop" {
+			if _, ok := cloudAgentPrevisFindProp(stringValue(object["propId"])); !ok {
+				return BadAuthRequest("预演台道具 " + id + " 的 propId 不在目录中")
+			}
+			if params, ok := object["params"].(map[string]any); ok {
+				if _, err := cloudAgentPrevisNormalizeParams(stringValue(object["propId"]), nil, params); err != nil {
+					return err
+				}
+			}
+		}
+		if stringValue(object["kind"]) == "layout" {
+			layout, _ := object["layout"].(map[string]any)
+			if layout == nil {
+				return BadAuthRequest("预演台布景 " + id + " 缺少 layout")
+			}
+			if err := cloudAgentPrevisValidateLayout(layout); err != nil {
+				return err
+			}
 		}
 		if primitive := stringValue(object["primitive"]); primitive != "" {
 			if err := cloudAgentPrevisValidateEnum(primitive, "导演对象 primitive", "box", "sphere", "cylinder", "plane", "character"); err != nil {
@@ -496,26 +604,15 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 				if err := cloudAgentPrevisValidateTransform(keyframe["transform"], "对象关键帧 "+stringValue(keyframe["id"])); err != nil {
 					return err
 				}
+				if lift, ok := keyframe["lift"]; ok && lift != nil {
+					if err := cloudAgentPrevisFiniteInRange(numberValue(lift, math.NaN()), "对象关键帧 lift", 0, 50); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if motionPath, ok := object["motionPath"].(map[string]any); ok {
-			points, pointsOK := motionPath["points"].([]any)
-			if !pointsOK || len(points) < 2 || len(points) > 64 {
-				return BadAuthRequest("预演台 motionPath 点数无效")
-			}
-			for index, point := range points {
-				value, ok := cloudAgentPrevisNumberVec3(point)
-				if !ok {
-					return BadAuthRequest(fmt.Sprintf("预演台 motionPath 点 %d 无效", index))
-				}
-				if err := cloudAgentPrevisValidateVec3(value, "motionPath point"); err != nil {
-					return err
-				}
-			}
-			if err := cloudAgentPrevisValidateEnum(stringValue(motionPath["speed"]), "motionPath speed", "slow", "walk", "run"); err != nil {
-				return err
-			}
-			if err := cloudAgentPrevisFiniteInRange(numberValue(motionPath["startDelay"], math.NaN()), "motionPath startDelay", 0, 60); err != nil {
+			if err := cloudAgentPrevisValidateMotionPath(motionPath); err != nil {
 				return err
 			}
 		}
@@ -558,6 +655,14 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 				}
 			}
 		}
+		if err := cloudAgentPrevisValidateCameraMoves(id, camera); err != nil {
+			return err
+		}
+		if motionPath, ok := camera["motionPath"].(map[string]any); ok {
+			if err := cloudAgentPrevisValidateMotionPath(motionPath); err != nil {
+				return err
+			}
+		}
 	}
 	for id, shot := range shotByID {
 		cameraID := stringValue(shot["cameraId"])
@@ -583,6 +688,11 @@ func cloudAgentPrevisValidateScene(scene map[string]any) error {
 		}
 		if err := cloudAgentPrevisValidateText(stringValue(shot["prompt"]), "导演镜头提示词", 2000, false); err != nil {
 			return err
+		}
+		if aspect, ok := shot["aspectRatio"]; ok && aspect != nil {
+			if err := cloudAgentPrevisValidateEnum(stringValue(aspect), "导演镜头画幅", cloudAgentPrevisAspectRatios...); err != nil {
+				return err
+			}
 		}
 	}
 	for _, light := range creationMaps(scene["lights"]) {
@@ -786,14 +896,15 @@ func prepareCloudAgentPrevisApplyPatch(repo *repository.Repository, userID, canv
 	items := make([]cloudAgentApprovalPreviewItem, 0, len(args.Operations))
 	for index, operation := range args.Operations {
 		if err := cloudAgentPrevisValidateCharacterBindingInCanvas(repo, userID, doc, operation); err != nil {
-			return nil, err
+			return nil, cloudAgentPrevisPatchOperationError(index, err)
 		}
 		item, err := cloudAgentPrevisApplyPatchOperation(scene, operation, index)
 		if err != nil {
-			return nil, err
+			return nil, cloudAgentPrevisPatchOperationError(index, err)
 		}
 		items = append(items, item)
 	}
+	cloudAgentPrevisGroundScene(scene)
 	scene["updatedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := cloudAgentPrevisValidateScene(scene); err != nil {
 		return nil, err
@@ -803,6 +914,28 @@ func prepareCloudAgentPrevisApplyPatch(repo *repository.Repository, userID, canv
 	}
 	doc["previsScenes"] = scenes
 	return &cloudAgentPrevisMutationPlan{Canvas: canvas, Document: doc, BeforeJSON: canvas.PayloadJSON, BeforeSnapshotHash: canvasSnapshotHash, AfterSnapshotHash: cloudAgentCanvasHash(doc), ResultSnapshotHash: creationHash(scene), Operation: "previs_apply_patch", SceneID: args.SceneID, Preview: cloudAgentPrevisMutationApprovalPreview("previs_apply_patch", args.SceneID, stringValue(scene["title"]), itemsToDetails(items))}, nil
+}
+
+// cloudAgentPrevisPatchOperationError turns an operation-level validation
+// rejection into a model-visible field error. The model can identify and fix
+// the failed operation in the next step instead of losing the whole run.
+// Repository and other infrastructure errors keep their original type so the
+// surrounding transaction still rolls back.
+func cloudAgentPrevisPatchOperationError(index int, err error) error {
+	var argumentErr *cloudAgentArgumentError
+	if errors.As(err, &argumentErr) {
+		return err
+	}
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr == nil || (appErr.Status != 400 && appErr.Status != 422) {
+		return err
+	}
+	field := fmt.Sprintf("operations[%d]", index)
+	return &cloudAgentFieldArgumentError{
+		error: &cloudAgentArgumentError{fmt.Errorf("%s: %w", field, err)},
+		Field: field,
+		Issue: "invalid_value",
+	}
 }
 
 func itemsToDetails(items []cloudAgentApprovalPreviewItem) []string {
@@ -852,6 +985,62 @@ func cloudAgentPrevisApplyTransform(item map[string]any, operation cloudAgentPre
 		transform["scale"] = cloudAgentPrevisVec3(*operation.Scale)
 	}
 	return nil
+}
+
+// cloudAgentPrevisGroundScene mirrors web/src/lib/canvas/previs/previs-grounding.ts:
+// objects may be raised above the ground, but never sink below it. Actors keep
+// their foot height so an existing scene on a step or platform survives an
+// Agent edit. Layout objects stay exactly on y=0 because their local geometry is
+// already grounded; raising a whole city would make it float.
+func cloudAgentPrevisGroundScene(scene map[string]any) {
+	for _, object := range creationMaps(scene["objects"]) {
+		locked := stringValue(object["kind"]) == "layout"
+		actor := stringValue(object["kind"]) == "actor" || stringValue(object["primitive"]) == "character"
+		if transform, ok := object["transform"].(map[string]any); ok {
+			cloudAgentPrevisGroundPosition(transform, locked)
+		}
+		for _, keyframe := range creationMaps(object["keyframes"]) {
+			if transform, ok := keyframe["transform"].(map[string]any); ok {
+				cloudAgentPrevisGroundPosition(transform, locked)
+			}
+		}
+		if !locked && !actor {
+			continue
+		}
+		if path, ok := object["motionPath"].(map[string]any); ok {
+			if points, ok := path["points"].([]any); ok {
+				for _, point := range points {
+					if vec, ok := point.([]any); ok && len(vec) == 3 {
+						// 路径点的 Y 是离地高度（演员悬空移动时写进关键帧 lift），只把地下的点拉回 0。
+						if locked || !(numberValue(vec[1], math.NaN()) >= 0) {
+							vec[1] = 0.0
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func cloudAgentPrevisGroundPosition(transform map[string]any, locked bool) {
+	position, ok := transform["position"].([]any)
+	if !ok || len(position) != 3 {
+		return
+	}
+	y := numberValue(position[1], 0)
+	if locked || math.IsNaN(y) || math.IsInf(y, 0) || y < -0.005 {
+		position[1] = 0.0
+	}
+}
+
+func cloudAgentPrevisGroundVec3(position []any, locked bool) {
+	if len(position) != 3 {
+		return
+	}
+	y := numberValue(position[1], 0)
+	if locked || math.IsNaN(y) || math.IsInf(y, 0) || y < -0.005 {
+		position[1] = 0.0
+	}
 }
 
 func cloudAgentPrevisApplyName(item map[string]any, value *string, label string) error {
@@ -960,6 +1149,39 @@ func cloudAgentPrevisShotDuration(scene map[string]any) float64 {
 		}
 	}
 	return 5
+}
+
+// cloudAgentPrevisPerformanceDuration 是共享表演时间线：所有镜头都从 0 秒播放同一段表演，
+// 因此动作、走位与对象关键帧可以写到最长镜头的结尾，短镜头只播放其中一段。
+func cloudAgentPrevisPerformanceDuration(scene map[string]any) float64 {
+	longest := 0.0
+	for _, shot := range creationMaps(scene["shots"]) {
+		if duration := numberValue(shot["duration"], 0); duration > longest {
+			longest = duration
+		}
+	}
+	if longest > 0 {
+		return longest
+	}
+	return 5
+}
+
+// cloudAgentPrevisCameraDuration 是某台摄影机可用的最长镜头时长。
+// 同一台摄影机被多个镜头引用时取最大时长；没有镜头引用时回退到活动镜头。
+func cloudAgentPrevisCameraDuration(scene map[string]any, cameraID string) float64 {
+	longest := 0.0
+	for _, shot := range creationMaps(scene["shots"]) {
+		if stringValue(shot["cameraId"]) != cameraID {
+			continue
+		}
+		if duration := numberValue(shot["duration"], 0); duration > longest {
+			longest = duration
+		}
+	}
+	if longest > 0 {
+		return longest
+	}
+	return cloudAgentPrevisShotDuration(scene)
 }
 
 func cloudAgentPrevisKeyframeTransform(item map[string]any, operation cloudAgentPrevisPatchOperation) (map[string]any, error) {
@@ -1078,41 +1300,6 @@ func cloudAgentPrevisRemoveKeyframe(item map[string]any, operation cloudAgentPre
 	return nil
 }
 
-func cloudAgentPrevisSetMotionPath(item map[string]any, operation cloudAgentPrevisPatchOperation, duration float64) error {
-	if len(operation.PathPoints) < 2 || len(operation.PathPoints) > 64 {
-		return BadAuthRequest("motion path 至少需要2个、最多64个点")
-	}
-	for index, point := range operation.PathPoints {
-		if err := cloudAgentPrevisValidateVec3(point, fmt.Sprintf("pathPoints[%d]", index)); err != nil {
-			return err
-		}
-	}
-	speed := operation.PathSpeed
-	if speed == "" {
-		speed = "walk"
-	}
-	if err := cloudAgentPrevisValidateEnum(speed, "pathSpeed", "slow", "walk", "run"); err != nil {
-		return err
-	}
-	startDelay := 0.0
-	if operation.StartDelay != nil {
-		startDelay = *operation.StartDelay
-	}
-	if err := cloudAgentPrevisFiniteInRange(startDelay, "startDelay", 0, duration); err != nil {
-		return err
-	}
-	orient := false
-	if operation.OrientToPath != nil {
-		orient = *operation.OrientToPath
-	}
-	points := make([]any, 0, len(operation.PathPoints))
-	for _, point := range operation.PathPoints {
-		points = append(points, cloudAgentPrevisVec3(point))
-	}
-	item["motionPath"] = map[string]any{"points": points, "speed": speed, "startDelay": startDelay, "orientToPath": orient}
-	return nil
-}
-
 func cloudAgentPrevisApplyObjectPatch(objects *[]map[string]any, operation cloudAgentPrevisPatchOperation, index int) (cloudAgentApprovalPreviewItem, error) {
 	items := *objects
 	byID, err := cloudAgentPrevisIDSet(items, "导演对象 ID")
@@ -1124,13 +1311,52 @@ func cloudAgentPrevisApplyObjectPatch(objects *[]map[string]any, operation cloud
 	}
 	existing := byID[operation.ID]
 	summary := ""
+	addedTitle := ""
 	switch operation.Type {
 	case "object_add":
 		if existing != nil {
 			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("新增对象 ID 已存在")
 		}
+		if operation.Kind == "prop" || operation.Kind == "layout" {
+			position, rotation, scale := []float64{0, 0, 0}, []float64{0, 0, 0}, []float64{1, 1, 1}
+			if operation.Position != nil {
+				position = *operation.Position
+			}
+			if operation.Rotation != nil {
+				rotation = *operation.Rotation
+			}
+			if operation.Scale != nil {
+				scale = *operation.Scale
+			}
+			for label, value := range map[string][]float64{"position": position, "rotation": rotation, "scale": scale} {
+				if err := cloudAgentPrevisValidateVec3(value, label); err != nil {
+					return cloudAgentApprovalPreviewItem{}, err
+				}
+			}
+			if operation.Color != nil {
+				if err := cloudAgentPrevisValidateColor(*operation.Color, "对象颜色"); err != nil {
+					return cloudAgentApprovalPreviewItem{}, err
+				}
+			}
+			name := ""
+			if operation.Name != nil {
+				name = *operation.Name
+			}
+			item, title, err := cloudAgentPrevisAddCatalogObject(operation, name, position, rotation, scale)
+			if err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			items = append(items, item)
+			addedTitle = title
+			if operation.Kind == "layout" {
+				summary = fmt.Sprintf("搭建布景《%s》", title)
+			} else {
+				summary = fmt.Sprintf("新增道具《%s》", title)
+			}
+			break
+		}
 		if operation.Kind != "primitive" && operation.Kind != "actor" {
-			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("新增对象 kind 只支持 primitive 或 actor")
+			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("新增对象 kind 只支持 prop、layout、actor 或 primitive")
 		}
 		primitive := operation.Primitive
 		if primitive == "" {
@@ -1251,6 +1477,40 @@ func cloudAgentPrevisApplyObjectPatch(objects *[]map[string]any, operation cloud
 		if err := cloudAgentPrevisApplyCharacterBinding(existing, operation); err != nil {
 			return cloudAgentApprovalPreviewItem{}, err
 		}
+		if operation.Params != nil {
+			if stringValue(existing["kind"]) != "prop" {
+				return cloudAgentApprovalPreviewItem{}, BadAuthRequest("params 只适用于 kind=prop 的参数化组件")
+			}
+			base, _ := existing["params"].(map[string]any)
+			params, err := cloudAgentPrevisNormalizeParams(stringValue(existing["propId"]), base, operation.Params)
+			if err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			existing["params"] = params
+		}
+		if operation.Variant != nil {
+			if stringValue(existing["kind"]) != "prop" || *operation.Variant < 0 || *operation.Variant > 7 {
+				return cloudAgentApprovalPreviewItem{}, BadAuthRequest("variant 只适用于目录道具，范围 0-7")
+			}
+			existing["variant"] = *operation.Variant
+		}
+		if operation.LayoutTemplate != "" || operation.Seed != nil || operation.Size != nil || operation.Density != nil || operation.Crowd != nil {
+			layout, _ := existing["layout"].(map[string]any)
+			if stringValue(existing["kind"]) != "layout" || layout == nil {
+				return cloudAgentApprovalPreviewItem{}, BadAuthRequest("布景参数只适用于 kind=layout 对象")
+			}
+			next := make(map[string]any, len(layout))
+			for key, value := range layout {
+				next[key] = value
+			}
+			cloudAgentPrevisMergeLayout(next, operation)
+			// 参数变化后实例序号重排，已拆出的序号失效。
+			delete(next, "removed")
+			if err := cloudAgentPrevisValidateLayout(next); err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			existing["layout"] = next
+		}
 		if err := cloudAgentPrevisApplyTransform(existing, operation); err != nil {
 			return cloudAgentApprovalPreviewItem{}, err
 		}
@@ -1276,6 +1536,9 @@ func cloudAgentPrevisApplyObjectPatch(objects *[]map[string]any, operation cloud
 	}
 	*objects = items
 	nodeTitle := stringValue(existing["name"])
+	if nodeTitle == "" && addedTitle != "" {
+		nodeTitle = addedTitle
+	}
 	if nodeTitle == "" && operation.Type == "object_add" {
 		nodeTitle = "新对象"
 		if operation.Name != nil {
@@ -1301,41 +1564,109 @@ func cloudAgentPrevisApplyPatchOperation(scene map[string]any, operation cloudAg
 	if err := validateCloudAgentID(operation.ID, fmt.Sprintf("operations[%d].id", index), 80); err != nil {
 		return cloudAgentApprovalPreviewItem{}, err
 	}
-	if operation.Type == "scene_update" && operation.ID != stringValue(scene["id"]) {
-		return cloudAgentApprovalPreviewItem{}, BadAuthRequest("scene_update 的 id 必须是当前场景 ID")
+	if (operation.Type == "scene_update" || operation.Type == "world_update") && operation.ID != stringValue(scene["id"]) {
+		return cloudAgentApprovalPreviewItem{}, BadAuthRequest(operation.Type + " 的 id 必须是当前场景 ID")
 	}
 	objects, cameras, lights, shots := creationMaps(scene["objects"]), creationMaps(scene["cameras"]), creationMaps(scene["lights"]), creationMaps(scene["shots"])
 	switch operation.Type {
 	case "scene_update":
 		return cloudAgentPrevisApplySceneUpdate(scene, operation)
+	case "world_update":
+		summary, err := cloudAgentPrevisApplyWorld(scene, operation)
+		if err != nil {
+			return cloudAgentApprovalPreviewItem{}, err
+		}
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: stringValue(scene["id"]), NodeTitle: stringValue(scene["title"]), Summary: summary}, nil
+	case "actor_travel":
+		object := cloudAgentPrevisFindByID(objects, operation.ID)
+		if object == nil {
+			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标演员不存在")
+		}
+		summary, err := cloudAgentPrevisApplyActorTravel(scene, object, operation)
+		if err != nil {
+			return cloudAgentApprovalPreviewItem{}, err
+		}
+		scene["objects"] = objects
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: truncateRunes(stringValue(object["name"]), cloudAgentPrevisTextLimit), Summary: summary}, nil
+	case "object_array_add":
+		if err := validateCloudAgentID(operation.ID, fmt.Sprintf("operations[%d].id", index), 72); err != nil {
+			return cloudAgentApprovalPreviewItem{}, err
+		}
+		item, err := cloudAgentPrevisApplyArrayAdd(&objects, operation, index)
+		if err == nil {
+			scene["objects"] = objects
+		}
+		return item, err
 	case "object_add", "object_update", "object_remove":
 		item, err := cloudAgentPrevisApplyObjectPatch(&objects, operation, index)
 		if err == nil {
 			scene["objects"] = objects
 		}
 		return item, err
-	case "object_keyframe_upsert", "object_keyframe_remove", "object_motion_path_set", "object_motion_path_clear":
+	case "actor_motion_add", "actor_motion_remove":
 		object := cloudAgentPrevisFindByID(objects, operation.ID)
 		if object == nil {
 			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标对象不存在")
 		}
-		duration := cloudAgentPrevisShotDuration(scene)
+		if err := cloudAgentPrevisApplyActorMotion(object, operation, cloudAgentPrevisPerformanceDuration(scene)); err != nil {
+			return cloudAgentApprovalPreviewItem{}, err
+		}
+		scene["objects"] = objects
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(object["name"]), Summary: fmt.Sprintf("修改演员《%s》的动作", stringValue(object["name"]))}, nil
+	case "object_motion_path_set", "object_motion_path_clear":
+		// 路径可以给演员、道具，也可以给摄影机（运镜路径）。
+		item := cloudAgentPrevisFindByID(objects, operation.ID)
+		locked := item != nil && (stringValue(item["kind"]) == "actor" || stringValue(item["primitive"]) == "character" || stringValue(item["kind"]) == "layout")
+		isCamera := false
+		if item == nil {
+			item = cloudAgentPrevisFindByID(cameras, operation.ID)
+			isCamera = item != nil
+		}
+		if item == nil {
+			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标对象或摄影机不存在")
+		}
+		summary := fmt.Sprintf("清除《%s》的路径动画", stringValue(item["name"]))
+		if operation.Type == "object_motion_path_set" {
+			duration := cloudAgentPrevisPerformanceDuration(scene)
+			if isCamera {
+				duration = cloudAgentPrevisCameraDuration(scene, operation.ID)
+			}
+			var err error
+			if summary, err = cloudAgentPrevisSetMotionPath(scene, item, operation, duration, locked); err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+		} else {
+			delete(item, "motionPath")
+			item["keyframes"] = []map[string]any{}
+		}
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(item["name"]), Summary: summary}, nil
+	case "object_keyframe_upsert", "object_keyframe_remove":
+		object := cloudAgentPrevisFindByID(objects, operation.ID)
+		if object == nil {
+			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标对象不存在")
+		}
+		duration := cloudAgentPrevisPerformanceDuration(scene)
 		var err error
-		switch operation.Type {
-		case "object_keyframe_upsert":
+		if operation.Type == "object_keyframe_upsert" {
 			err = cloudAgentPrevisUpsertKeyframe(object, operation, duration)
-		case "object_keyframe_remove":
+		} else {
 			err = cloudAgentPrevisRemoveKeyframe(object, operation)
-		case "object_motion_path_set":
-			err = cloudAgentPrevisSetMotionPath(object, operation, duration)
-		case "object_motion_path_clear":
-			delete(object, "motionPath")
 		}
 		if err != nil {
 			return cloudAgentApprovalPreviewItem{}, err
 		}
 		scene["objects"] = objects
 		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(object["name"]), Summary: fmt.Sprintf("修改对象《%s》的动画", stringValue(object["name"]))}, nil
+	case "camera_move", "camera_move_remove":
+		camera := cloudAgentPrevisFindByID(cameras, operation.ID)
+		if camera == nil {
+			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标摄影机不存在；camera_move 的 id 是摄影机 ID")
+		}
+		summary, err := cloudAgentPrevisApplyCameraMove(scene, camera, operation)
+		if err != nil {
+			return cloudAgentApprovalPreviewItem{}, err
+		}
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: truncateRunes(stringValue(camera["name"]), cloudAgentPrevisTextLimit), Summary: summary}, nil
 	case "shot_add":
 		if cloudAgentPrevisFindByID(shots, operation.ID) != nil {
 			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("新增镜头 ID 已存在")
@@ -1386,6 +1717,12 @@ func cloudAgentPrevisApplyPatchOperation(scene map[string]any, operation cloudAg
 			return cloudAgentApprovalPreviewItem{}, err
 		}
 		shot := map[string]any{"id": operation.ID, "name": name, "cameraId": cameraID, "duration": duration, "fps": fps, "shotSize": shotSize, "cameraMove": cameraMove, "prompt": "", "cuts": []any{}}
+		if operation.AspectRatio != "" {
+			if err := cloudAgentPrevisValidateEnum(operation.AspectRatio, "镜头画幅 aspectRatio", cloudAgentPrevisAspectRatios...); err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			shot["aspectRatio"] = operation.AspectRatio
+		}
 		if operation.Prompt != nil {
 			if err := cloudAgentPrevisValidateText(*operation.Prompt, "镜头提示词", 2000, false); err != nil {
 				return cloudAgentApprovalPreviewItem{}, err
@@ -1417,6 +1754,18 @@ func cloudAgentPrevisApplyPatchOperation(scene map[string]any, operation cloudAg
 				scene["activeShotId"] = stringValue(next[0]["id"])
 			}
 			return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(shot["name"]), Summary: fmt.Sprintf("删除镜头《%s》", stringValue(shot["name"]))}, nil
+		}
+		activeShotID, activeShotName := "", ""
+		if operation.ActiveShotID != nil {
+			activeShotID = strings.TrimSpace(*operation.ActiveShotID)
+			if err := validateCloudAgentID(activeShotID, "activeShotId", 80); err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			activeShot := cloudAgentPrevisFindByID(shots, activeShotID)
+			if activeShot == nil {
+				return cloudAgentApprovalPreviewItem{}, BadAuthRequest("activeShotId 指向的镜头不存在")
+			}
+			activeShotName = stringValue(activeShot["name"])
 		}
 		if err := cloudAgentPrevisApplyName(shot, operation.Name, "镜头名称"); err != nil {
 			return cloudAgentApprovalPreviewItem{}, err
@@ -1454,19 +1803,30 @@ func cloudAgentPrevisApplyPatchOperation(scene map[string]any, operation cloudAg
 			}
 			shot["cameraMove"] = operation.CameraMove
 		}
+		if operation.AspectRatio != "" {
+			if err := cloudAgentPrevisValidateEnum(operation.AspectRatio, "镜头画幅 aspectRatio", cloudAgentPrevisAspectRatios...); err != nil {
+				return cloudAgentApprovalPreviewItem{}, err
+			}
+			shot["aspectRatio"] = operation.AspectRatio
+		}
 		if operation.Prompt != nil {
 			if err := cloudAgentPrevisValidateText(*operation.Prompt, "镜头提示词", 2000, false); err != nil {
 				return cloudAgentApprovalPreviewItem{}, err
 			}
 			shot["prompt"] = *operation.Prompt
 		}
-		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(shot["name"]), Summary: fmt.Sprintf("修改镜头《%s》", stringValue(shot["name"]))}, nil
+		summary := fmt.Sprintf("修改镜头《%s》", stringValue(shot["name"]))
+		if activeShotID != "" {
+			scene["activeShotId"] = activeShotID
+			summary += fmt.Sprintf("，切到《%s》", activeShotName)
+		}
+		return cloudAgentApprovalPreviewItem{Operation: operation.Type, NodeID: operation.ID, NodeTitle: stringValue(shot["name"]), Summary: summary}, nil
 	case "camera_keyframe_upsert", "camera_keyframe_remove":
 		camera := cloudAgentPrevisFindByID(cameras, operation.ID)
 		if camera == nil {
 			return cloudAgentApprovalPreviewItem{}, BadAuthRequest("目标摄影机不存在")
 		}
-		duration := cloudAgentPrevisShotDuration(scene)
+		duration := cloudAgentPrevisCameraDuration(scene, operation.ID)
 		var err error
 		if operation.Type == "camera_keyframe_upsert" {
 			err = cloudAgentPrevisUpsertKeyframe(camera, operation, duration)
@@ -1698,4 +2058,77 @@ func cloudAgentPrevisApplyPatchOperation(scene map[string]any, operation cloudAg
 	default:
 		return cloudAgentApprovalPreviewItem{}, BadAuthRequest("不支持的预演台语义操作")
 	}
+}
+
+// cloudAgentPrevisMotionIDs 与前端 PREVIS_MOTIONS（previs-motion.ts）一一对应。
+var cloudAgentPrevisMotionIDs = []string{"idle", "walk", "run", "talk", "wave", "nod", "shake_head", "look_around", "point", "phone_call", "sit_idle", "clap", "fight_idle", "punch", "jump", "fall", "cry", "cheer", "slap", "hold_hand", "hit_react"}
+
+const cloudAgentPrevisMaxActorMotions = 32
+
+// cloudAgentPrevisApplyActorMotion 在演员时间轴上插入/删除程序化动作片段。移动步态由位移自动推导，不需要写 walk/run。
+func cloudAgentPrevisApplyActorMotion(object map[string]any, operation cloudAgentPrevisPatchOperation, duration float64) error {
+	if stringValue(object["kind"]) != "actor" && stringValue(object["primitive"]) != "character" {
+		return BadAuthRequest("只有演员可以添加动作")
+	}
+	motions := creationMaps(object["motions"])
+	if operation.Type == "actor_motion_remove" {
+		if operation.KeyframeID == nil || *operation.KeyframeID == "" {
+			return BadAuthRequest("删除动作需要用 keyframeId 传动作 id")
+		}
+		filtered := make([]map[string]any, 0, len(motions))
+		for _, item := range motions {
+			if stringValue(item["id"]) != *operation.KeyframeID {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == len(motions) {
+			return BadAuthRequest("目标动作不存在")
+		}
+		object["motions"] = filtered
+		return nil
+	}
+	if err := cloudAgentPrevisValidateEnum(operation.Motion, "动作", cloudAgentPrevisMotionIDs...); err != nil {
+		return err
+	}
+	if len(motions) >= cloudAgentPrevisMaxActorMotions {
+		return BadAuthRequest("单个演员最多32个动作片段")
+	}
+	start := 0.0
+	if operation.Time != nil {
+		start = *operation.Time
+	}
+	if err := cloudAgentPrevisFiniteInRange(start, "动作开始时间", 0, duration); err != nil {
+		return err
+	}
+	length := math.Max(0.2, duration-start)
+	if operation.Duration != nil {
+		length = *operation.Duration
+	}
+	if err := cloudAgentPrevisFiniteInRange(length, "动作时长", 0.2, 60); err != nil {
+		return err
+	}
+	if start+length > duration+1e-6 {
+		return BadAuthRequest(fmt.Sprintf("动作 %.1f–%.1fs 超出共享表演时间线 %.1fs（最长镜头）；缩短 duration 或先用 shot_update 加长镜头", start, start+length, duration))
+	}
+	intensity := 1.0
+	if operation.Intensity != nil {
+		intensity = *operation.Intensity
+	}
+	if err := cloudAgentPrevisFiniteInRange(intensity, "动作幅度", 0.2, 2); err != nil {
+		return err
+	}
+	id := fmt.Sprintf("%s-motion-%d", stringValue(object["id"]), len(motions)+1)
+	if operation.KeyframeID != nil && *operation.KeyframeID != "" {
+		if err := validateCloudAgentID(*operation.KeyframeID, "动作 id", 120); err != nil {
+			return err
+		}
+		id = *operation.KeyframeID
+	}
+	for _, item := range motions {
+		if stringValue(item["id"]) == id {
+			return BadAuthRequest("动作 id 已存在")
+		}
+	}
+	object["motions"] = append(motions, map[string]any{"id": id, "motion": operation.Motion, "start": start, "duration": length, "intensity": intensity})
+	return nil
 }

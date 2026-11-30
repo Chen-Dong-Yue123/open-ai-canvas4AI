@@ -24,6 +24,15 @@ func (s *Service) executeCloudAgentToolCallAttempt(run *model.CloudAgentExecutio
 		return s.failCloudAgent(run, state, "Agent 工具调用状态无效，本轮已停止")
 	}
 	call := state.Calls[state.CallIndex]
+	if cloudAgentLegacyStoryboardTool(call.Function.Name) {
+		return s.recordStoryboardResult(run, state, call, nil, cloudAgentFieldError("tool", "retired", "旧分镜工具已退役；请使用 storyboard 的 read/write_rows/update 等 action。"))
+	}
+	if admission, ok := cloudAgentAdmissionFor(state, state.CallIndex); ok && !admission.Allowed {
+		return s.recordCloudAgentToolReceipt(run, state, call, nil, cloudAgentAdmissionError(admission))
+	}
+	if err := s.checkRegisteredAgentToolBeforeDispatch(run, state, call); err != nil {
+		return s.recordCloudAgentToolReceipt(run, state, call, nil, err)
+	}
 	// director preview 挂起在浏览器视口上：回传由 SubmitCloudAgentDirectorPreview 处理，
 	// 这里只负责超时回执，避免页面未打开时卡死运行。
 	if cloudAgentDirectorPreviewPending(state, call) {
@@ -40,14 +49,7 @@ func (s *Service) executeCloudAgentToolCallAttempt(run *model.CloudAgentExecutio
 	if state.Approval != nil && state.Approval.Decision != "" && state.Approval.CallHash != "" && state.Approval.CallHash != cloudAgentApprovalCallHash(call) {
 		return s.terminateCloudAgent(run, "审批内容与待执行操作不一致，本轮已停止")
 	}
-	// 预检没过就不进任何业务分支：不申请审批、不读画布、不提交任务，只回一条结构化错误。
-	// 这一步必须在写工具的审批分支之前——否则一个参数就不合法的写入会先弹出审批卡。
-	if admission, ok := cloudAgentAdmissionFor(state, state.CallIndex); ok && !admission.Allowed {
-		return s.recordCloudAgentToolReceipt(run, state, call, nil, cloudAgentAdmissionError(admission))
-	}
-	allowedRequest := state.Request
-	allowedRequest.subagent = state.Subagent
-	allowed := cloudAgentToolAllowed(allowedRequest, call.Function.Name)
+	allowed := cloudAgentRunAllowsTool(state, call.Function.Name)
 	if allowed {
 		normalized, err := cloudAgentResolveWorkflowIDs(run.UserID, run.ID, state, call)
 		if err != nil {
@@ -56,17 +58,14 @@ func (s *Service) executeCloudAgentToolCallAttempt(run *model.CloudAgentExecutio
 		call = normalized
 		state.Calls[state.CallIndex] = call
 	}
-	return s.routeCloudAgentToolCall(run, state, call, allowed)
+	return s.dispatchRegisteredAgentTool(run, state, call, allowed)
 }
 
-// routeCloudAgentToolCall 依次检查只读拒绝、退役工具、分镜执行器和两类审批闸门；都不命中时交给已准入调用的执行路径。
+// routeCloudAgentToolCall 检查只读限制、分镜执行器和审批闸门；都不命中时交给已准入调用的执行路径。
 func (s *Service) routeCloudAgentToolCall(run *model.CloudAgentExecution, state *cloudAgentRuntime, call cloudAgentCall, allowed bool) error {
 	// read_only 只放行 director read；写 action 即使绕过了预检 schema 也在执行前拒绝。
 	if allowed && cloudAgentReadOnlyDirectorWrite(state, call) {
 		return s.recordCloudAgentToolReceipt(run, state, call, nil, kernel.Forbidden("只读模式下 director 只允许 action=read"))
-	}
-	if cloudAgentLegacyStoryboardTool(call.Function.Name) {
-		return s.recordStoryboardResult(run, state, call, nil, cloudAgentFieldError("tool", "retired", "旧分镜工具已退役；请使用 storyboard 的 read/split/resplit/update 等 action。新分镜先用 canvas_apply_ops 创建 script 并写入剧情。"))
 	}
 	if allowed && call.Function.Name == "storyboard" {
 		return s.executeCloudAgentStoryboard(run, state, call)
@@ -217,6 +216,20 @@ func (s *Service) checkpointCloudAgentToolCall(run *model.CloudAgentExecution, s
 // readCloudAgentToolOutsideCheckpoint 在检查点事务之前完成识图准备、服务读取和长期记忆写入。
 // budgetExhausted 表示识图额度已用尽，调用方终止本轮。
 func (s *Service) readCloudAgentToolOutsideCheckpoint(run *model.CloudAgentExecution, state *cloudAgentRuntime, call cloudAgentCall, allowed bool) (reads cloudAgentToolOutsideReads, budgetExhausted bool) {
+	if allowed && agentBusinessRead(call) {
+		if state.ReadToolCalls >= state.callLimits().ReadCallsPerRun {
+			reads.skillErr = &cloudAgentReadLoopError{ToolName: "read", Count: state.ReadToolCalls + 1, Budget: true}
+			return reads, false
+		}
+		state.ReadToolCalls++
+		result, err := s.agentReadBusinessContent(run.UserID, state, call)
+		if _, image := result.(cloudAgentImageInspection); image {
+			reads.inspectionResult, reads.inspectionErr = result, err
+		} else {
+			reads.skillResult, reads.skillErr = result, err
+		}
+		return reads, errors.Is(err, errCloudAgentImageInspectionBudget)
+	}
 	// 看图的资源与能力校验在写事务外完成；真实图片只在模型任务执行时读取。
 	if allowed && call.Function.Name == "canvas_inspect_image" && state.Request.VisionEnabled {
 		reads.inspectionResult, reads.inspectionErr = s.prepareCloudAgentImageInspection(run.UserID, state.Request.CanvasID, state, call)
@@ -322,7 +335,7 @@ func runCloudAgentCanvasWriteTool(tc *cloudAgentToolCheckpoint, repo *repository
 	case call.Function.Name == "canvas_apply_ops":
 		result, toolErr = applyCloudAgentCanvas(repo, run.UserID, state.Request.CanvasID, call, policy, state.Request.StoryboardDisabled, cloudAgentCanvasEventRecorder(run.ID, state))
 	case call.Function.Name == "canvas_bind_asset":
-		result, toolErr = applyCloudAgentAssetBinding(repo, run.UserID, state.Request.CanvasID, call, policy, cloudAgentCanvasEventRecorder(run.ID, state))
+		result, toolErr = applyCloudAgentAssetBinding(repo, run.UserID, state.Request.CanvasID, call, policy, cloudAgentCanvasEventRecorder(run.ID, state), state.Context != nil)
 	case call.Function.Name == "canvas_undo", call.Function.Name == "canvas_redo":
 		result, toolErr = applyCloudAgentHistory(repo, run.UserID, state.Request.CanvasID, run.ID, state, call, policy)
 	case call.Function.Name == "director" && cloudAgentWriteCall(call):
@@ -349,6 +362,14 @@ func runCloudAgentCanvasWriteTool(tc *cloudAgentToolCheckpoint, repo *repository
 func (s *Service) runCloudAgentControlTool(tc *cloudAgentToolCheckpoint, current *model.CloudAgentExecution, repo *repository.Repository) cloudAgentToolOutcome {
 	run, state, call := tc.run, tc.state, tc.call
 	switch call.Function.Name {
+	case "read":
+		if !agentBusinessRead(call) {
+			return cloudAgentToolOutcome{toolErr: BadAuthRequest("read 引用未获本轮业务授权")}
+		}
+		if tc.outside.inspectionResult != nil || tc.outside.inspectionErr != nil {
+			return s.settleCloudAgentImageInspection(tc, repo)
+		}
+		return cloudAgentToolOutcome{result: tc.outside.skillResult, toolErr: tc.outside.skillErr}
 	case "wait_generations":
 		result, suspended := cloudAgentWaitGenerations(current, state, call)
 		if suspended {
@@ -397,7 +418,7 @@ func (s *Service) settleCloudAgentImageInspection(tc *cloudAgentToolCheckpoint, 
 	if inspection.Summary != nil {
 		state.cloudAgentRecordImageObservations(stringValue(inspection.Receipt["nodeId"])+"："+stringValue(inspection.Summary["short"]), true)
 	} else {
-		state.markCanvasImageInspection(stringValue(inspection.Receipt["nodeId"]), attached, stringValue(inspection.Receipt["contentSignature"]))
+		state.markCanvasImageInspection(stringValue(inspection.Receipt["nodeId"]), attached && !state.VisionRequestTail, stringValue(inspection.Receipt["contentSignature"]))
 	}
 	if inspection.CacheKey != "" {
 		if state.ImageInspectionReads == nil {

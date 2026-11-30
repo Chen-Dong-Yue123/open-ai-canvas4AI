@@ -134,6 +134,9 @@ func (s *Service) piModelStepResume(userID, runID, owner string, state *cloudAge
 // piModelStepGate rejects a new step when the run cannot continue or the request
 // envelope is out of bounds.
 func (s *Service) piModelStepGate(run *model.CloudAgentExecution, state *cloudAgentRuntime, request PiModelStepRequest) error {
+	if err := s.authorizeRegisteredAgentRun(run, state); err != nil {
+		return err
+	}
 	if run.Status != "running" && run.Status != "queued" {
 		return kernel.Forbidden("Agent 当前状态不允许继续请求模型")
 	}
@@ -165,6 +168,9 @@ func piModelStepCheckDisclosure(state *cloudAgentRuntime, request PiModelStepReq
 			return kernel.Forbidden("Pi 模型请求缺少服务端策略")
 		}
 	}
+	if state.Capabilities != nil && state.Capabilities.DirectoryVersion == agentCapabilityDirectoryVersion {
+		return piModelStepMatchesFrozenTools(state, request.Canonical.Tools)
+	}
 	if err := piModelStepRequestedToolsDisclosed(state, request); err != nil {
 		return err
 	}
@@ -173,8 +179,8 @@ func piModelStepCheckDisclosure(state *cloudAgentRuntime, request PiModelStepReq
 		// A recovered batch may finish before the worker reads a fresh snapshot.
 		// Retired tools can leave the next model loadout only after that batch
 		// settles; current tools and all new calls retain normal disclosure checks.
-		nativeRead := state.SkillRuntimeMode == cloudAgentSkillRuntimeNative && previous == "read"
-		if state.CallIndex >= len(state.Calls) && !nativeRead && !cloudAgentToolAllowed(state.Request, previous) {
+		nativeRead := state.Capabilities == nil && state.SkillRuntimeMode == cloudAgentSkillRuntimeNative && previous == "read"
+		if state.CallIndex >= len(state.Calls) && !nativeRead && !cloudAgentRunAllowsTool(state, previous) {
 			continue
 		}
 		if !cloudAgentContainsString(requestedNames, previous) {
@@ -185,6 +191,23 @@ func piModelStepCheckDisclosure(state *cloudAgentRuntime, request PiModelStepReq
 	// （例如只读工具被改写成带可写参数）。这里与 Go 目录逐字段比对参数结构。
 	if err := cloudAgentToolSchemaDrift(state.Canonical.Tools, request.Canonical.Tools); err != nil {
 		return kernel.Forbidden(err.Error())
+	}
+	return nil
+}
+
+func piModelStepMatchesFrozenTools(state *cloudAgentRuntime, requested []map[string]any) error {
+	expected := agentSchemasByName(cloudAgentToolsNamed(state.Canonical.Tools, cloudAgentNextAdvertisedToolNames(state)))
+	if len(requested) != len(expected) {
+		return kernel.Forbidden("Pi 模型工具数量与本轮冻结目录不一致")
+	}
+	for _, schema := range requested {
+		name, _ := cloudAgentToolSchemaIdentity(schema)
+		want, _ := json.Marshal(expected[name])
+		actual, err := json.Marshal(schema)
+		if expected[name] == nil || err != nil || string(want) != string(actual) || !cloudAgentRunAllowsTool(state, name) {
+			return kernel.Forbidden("Pi 模型工具与本轮冻结目录不一致")
+		}
+		delete(expected, name)
 	}
 	return nil
 }
@@ -204,8 +227,8 @@ func piModelStepRequestedToolsDisclosed(state *cloudAgentRuntime, request PiMode
 	for _, tool := range request.Canonical.Tools {
 		function, _ := tool["function"].(map[string]any)
 		name := stringField(function, "name")
-		nativeRead := state.SkillRuntimeMode == cloudAgentSkillRuntimeNative && name == "read"
-		if !allowed[name] || (!nativeRead && !cloudAgentToolAllowed(state.Request, name)) {
+		nativeRead := state.Capabilities == nil && state.SkillRuntimeMode == cloudAgentSkillRuntimeNative && name == "read"
+		if !allowed[name] || (!nativeRead && !cloudAgentRunAllowsTool(state, name)) {
 			return kernel.Forbidden("Pi 模型请求包含未披露工具")
 		}
 	}
@@ -229,19 +252,14 @@ func (s *Service) piModelStepTaskInput(run *model.CloudAgentExecution, state *cl
 	// 图片") —— 也就是"看过图之后的下一步必然失败"。
 	//
 	// 容量不足必须拒绝，不能为了满足上限把任何历史图片换成文字。
-	visionBudget := state.VisionBatchBudget
-	if visionBudget.MaxImages == 0 && visionBudget.MaxCost == 0 {
-		if configured, budgetErr := s.cloudAgentVisionBatchBudget(state.Request); budgetErr == nil {
-			visionBudget = configured
-		}
-	}
-	request.Canonical, _ = projectCloudAgentVisionRequest(request.Canonical, visionBudget, state.DeliveredImageSHAs, state.DeliveredImageComparisons)
-	references, refErr := s.cloudAgentImageReferences(run.UserID, state.Request, &request.Canonical)
+	references, refErr := s.piModelStepImageReferences(run, state, &request.Canonical)
 	if refErr != nil {
 		// 水合失败按安全文案转成可见错误，由 worker 上报为运行失败，
 		// 不把资源 ID 或上游地址写进失败原因。
 		return nil, cloudAgentContextBudget{}, kernel.BadAuthRequest(cloudAgentSafeToolError(refErr))
 	}
+	// Project only in the provider request, after the complete transcript and vision batch.
+	request.Canonical.Messages = state.CreativeAnchor.appendReferenceContext(request.Canonical.Messages)
 	// The Go vision ledger tracks images that reached this specific provider envelope,
 	// not merely images present in Pi history. Check the model's image limit before
 	// settling pending observations; all visual inputs remain intact.
@@ -320,7 +338,7 @@ func piModelStepVerifyContract(state *cloudAgentRuntime, request PiModelStepRequ
 
 // piModelStepEnqueue admits the model task and returns the view of the persisted task.
 func (s *Service) piModelStepEnqueue(userID, runID, owner string, run *model.CloudAgentExecution, state *cloudAgentRuntime, input map[string]any) (*PiModelStepView, error) {
-	req := CreateTaskRequest{ProjectID: state.Request.CanvasID, Type: "canvas_text", Operation: cloudAgentStepOperation, Prompt: state.Request.Prompt, Model: state.Request.Model, LogicalModelID: state.Request.LogicalModelID, Input: input}
+	req := CreateTaskRequest{ProjectID: agentTaskProjectID(state.Request), Type: "canvas_text", Operation: cloudAgentStepOperation, Prompt: state.Request.Prompt, Model: state.Request.Model, LogicalModelID: state.Request.LogicalModelID, Input: input}
 	firstStep := cloudAgentAwaitingFirstStep(state)
 	// The recovery user entry is already durable in the Pi message tree when a
 	// retry is admitted. Clear one-shot nudges so later steps and restarts do not

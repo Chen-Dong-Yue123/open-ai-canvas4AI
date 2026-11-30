@@ -39,6 +39,23 @@ function client(overrides: Partial<CloudAgentHistoryClient> = {}): CloudAgentHis
 }
 
 describe("Agent cloud conversation history", () => {
+    test("restores canvas runs and event pages with the directory's canvas scope", async () => {
+        const scopes: Array<string | undefined> = [];
+        await refreshCloudAgentConversations({
+            canvasId: "canvas-1",
+            client: client({
+                listRuns: async (_id, options) => {
+                    scopes.push(options?.canvasId);
+                    return { items: [run("first")] };
+                },
+                getRun: async (id, _signal, options) => {
+                    scopes.push(options?.canvasId);
+                    return { run: run(id, { eventCount: 0, events: [] }) };
+                },
+            }),
+        });
+        expect(scopes).toEqual(["canvas-1", "canvas-1"]);
+    });
     test("remote archive removes cached history without loading its runs", async () => {
         const local = await loadCloudAgentConversation(conversationId, { client: client() });
         const remote = await refreshCloudAgentConversations({
@@ -324,6 +341,31 @@ describe("Agent cloud conversation history", () => {
                 }),
             }),
         ).rejects.toMatchObject({ name: "AbortError" });
+    });
+
+    test("a queued continuation inherits its parent's reading until a fresh reading or route transition", () => {
+        const model = { model: "text", channelId: "test", channelModelKey: "text" };
+        const parent = run("parent", { ...model, events: [event("parent", 1, "context_pressure", { estimatedInputTokens: 27_321 })] });
+        const child = run("child", { ...model, parentId: parent.id, status: "queued" });
+        const restore = (next: AgentRun) => projectCloudAgentConversation(conversationId, [parent, next]).contextUsage;
+
+        expect(restore(child)).toMatchObject({ runId: child.id, reading: { estimatedInputTokens: 27_321 } });
+        expect(restore({ ...child, channelId: "other" })?.reading).toBeNull();
+        expect(restore({ ...child, events: [event(child.id, 1, "context_transition", { kind: "route_changed" })] })?.reading).toBeNull();
+        expect(restore({ ...child, events: [event(child.id, 1, "context_pressure", { estimatedInputTokens: 33_000 })] })?.reading).toEqual({ estimatedInputTokens: 33_000 });
+    });
+
+    test("a matching directory entry restores a legacy cache that skipped context events", async () => {
+        const events = [event("first", 1, "context_pressure", { estimatedInputTokens: 27_321 })];
+        const cached: CloudAgentConversation = {
+            ...projectCloudAgentConversation(conversationId, [run("first")]),
+            lastEventSeq: 1,
+            contextUsage: { runId: "first", reading: null, readingSeq: 0, readingStale: false, compactionPending: null, lastCompaction: null },
+        };
+        delete cached.contextUsageSnapshotSeq;
+        const api = client({ getRun: async () => ({ run: run("first", { eventCount: 1, events }) }) });
+        const [restored] = await refreshCloudAgentConversations({ canvasId: "canvas-1", existing: [cached], client: api });
+        expect(restored.contextUsage?.reading).toEqual(events[0].payload);
     });
 
     test("directory pagination reads every conversation with public limits and reuses unchanged cache", async () => {

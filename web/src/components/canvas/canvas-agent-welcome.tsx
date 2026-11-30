@@ -1,50 +1,58 @@
-import { ArrowUpRight, Clapperboard, Layers3, Sparkles } from "lucide-react";
-import { BrandLogo } from "@/components/brand/brand-logo";
-import { agentCopy, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
+import { Clapperboard, FileText, Layers3, Orbit, WandSparkles } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { DEFAULT_CANVAS_APPEARANCE, agentCopy, studioAgentName, usesBuiltInStudioAvatar, type CanvasAppearance } from "@/lib/canvas/agent-appearance";
+import { StudioMascot } from "./studio-mascot";
 
 type AgentWelcomeProps = {
     appearance: CanvasAppearance;
-    nodeCount: number;
-    onChooseSkill: () => void;
+    nodeCount: number | null;
+    onChooseSkill?: () => void;
     onDraftPrompt: (prompt: string) => void;
+    disabled?: boolean;
 };
 
-export function AgentWelcome({ appearance, nodeCount, onChooseSkill, onDraftPrompt }: AgentWelcomeProps) {
+const draftCards = [
+    { id: "story", icon: Clapperboard },
+    { id: "review", icon: Layers3 },
+    { id: "polish", icon: WandSparkles },
+    { id: "storyboard", icon: FileText },
+] as const;
+
+export function AgentWelcome({ appearance, nodeCount, onChooseSkill, onDraftPrompt, disabled = false }: AgentWelcomeProps) {
+    const { t } = useTranslation();
+    const name = studioAgentName(appearance);
+    const title = appearance.welcomeTitle === DEFAULT_CANVAS_APPEARANCE.welcomeTitle ? t("canvasA.welcome.studioTitle", { name }) : agentCopy(appearance.welcomeTitle, name);
+    const description = appearance.welcomeDescription === DEFAULT_CANVAS_APPEARANCE.welcomeDescription ? t("canvasA.welcome.studioDescription", { name }) : agentCopy(appearance.welcomeDescription, name);
+    const reviewHint = nodeCount === null ? t("canvasA.welcome.reviewNoCanvas") : nodeCount > 0 ? t("canvasA.welcome.reviewNodes", { count: nodeCount }) : t("canvasA.welcome.reviewEmpty");
+
     return (
-        <section className="agent-welcome" aria-label="开始 Agent 创作">
+        <section className="agent-welcome" aria-label={t("canvasA.welcome.label")}>
             <div className="agent-welcome-intro">
-                {/* 品牌 logo 由后台外观配置（logoUrl / darkLogoUrl）下发；未配置时回退内置品牌标。 */}
-                <BrandLogo className="agent-welcome-logo" fallback={<img src="/logo.svg" alt="" aria-hidden="true" className="agent-welcome-logo" draggable={false} />} />
-                <h2>{agentCopy(appearance.welcomeTitle, appearance.agentName)}</h2>
-                <p>{agentCopy(appearance.welcomeDescription, appearance.agentName)}</p>
+                {usesBuiltInStudioAvatar(appearance) ? <StudioMascot size={112} decorative /> : <span className="agent-welcome-orb" aria-hidden="true" />}
+                <span className="agent-welcome-kicker">{t("canvasA.welcome.kicker")}</span>
+                <h2>{title}</h2>
+                <p>{description}</p>
             </div>
             <div className="agent-welcome-actions">
-                <button type="button" onClick={onChooseSkill}>
-                    <Sparkles aria-hidden="true" />
-                    <span>
-                        <strong>选择技能，开始创作</strong>
-                        <small>为这次创作找到合适的帮手</small>
-                    </span>
-                    <ArrowUpRight className="agent-welcome-arrow" aria-hidden="true" />
-                </button>
-                <button type="button" onClick={() => onDraftPrompt("我想创作一段短片，请先和我一起梳理故事方向。先询问我的想法，不要直接生成。")}>
-                    <Clapperboard aria-hidden="true" />
-                    <span>
-                        <strong>从灵感构思故事</strong>
-                        <small>聊聊主题、角色，或一个难忘的画面</small>
-                    </span>
-                    <ArrowUpRight className="agent-welcome-arrow" aria-hidden="true" />
-                </button>
-                <button type="button" disabled={nodeCount === 0} onClick={() => onDraftPrompt("请先阅读当前画布，梳理素材与节点之间的关系，给出接下来的创作建议。先不要修改节点或提交生成任务。")}>
-                    <Layers3 aria-hidden="true" />
-                    <span>
-                        <strong>一起梳理当前画布</strong>
-                        <small>{nodeCount > 0 ? `${nodeCount} 个节点，看看下一步可以做什么` : "添加节点后，一起梳理创作思路"}</small>
-                    </span>
-                    <ArrowUpRight className="agent-welcome-arrow" aria-hidden="true" />
-                </button>
+                {onChooseSkill ? (
+                    <button type="button" data-agent-welcome-action="skill" onClick={onChooseSkill}>
+                        <Orbit aria-hidden="true" />
+                        <span>
+                            <strong>{t("canvasA.welcome.chooseSkillTitle")}</strong>
+                            <small>{t("canvasA.welcome.chooseSkillHint")}</small>
+                        </span>
+                    </button>
+                ) : null}
+                {draftCards.map(({ id, icon: Icon }) => (
+                    <button type="button" key={id} data-agent-welcome-action={id} disabled={disabled || (id === "review" && !nodeCount)} onClick={() => onDraftPrompt(t(`canvasA.welcome.${id}Draft`))}>
+                        <Icon aria-hidden="true" />
+                        <span>
+                            <strong>{t(`canvasA.welcome.${id}Title`)}</strong>
+                            <small>{id === "review" ? reviewHint : t(`canvasA.welcome.${id}Hint`)}</small>
+                        </span>
+                    </button>
+                ))}
             </div>
-            <p className="agent-welcome-footnote">先聊想法，再决定下一步</p>
         </section>
     );
 }

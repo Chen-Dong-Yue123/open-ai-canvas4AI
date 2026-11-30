@@ -62,34 +62,6 @@ type UpdatePaymentProviderConfigRequest struct {
 	Values            map[string]string `json:"values"`
 }
 
-type TopupProductRequest struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	Kind        model.TopupProductKind `json:"kind"`
-	AmountFen   int64                  `json:"amountFen"`
-	// Currency 为空时使用后台默认充值货币。
-	Currency            string                  `json:"currency"`
-	CreditsMicrocredits int64                   `json:"creditsMicrocredits"`
-	StorageBytes        int64                   `json:"storageBytes"`
-	StorageDurationDays int                     `json:"storageDurationDays"`
-	Enabled             bool                    `json:"enabled"`
-	SortOrder           int                     `json:"sortOrder"`
-	SaleStrategy        model.TopupSaleStrategy `json:"saleStrategy"`
-	PeriodDays          int                     `json:"periodDays"`
-	PeriodPurchaseLimit int                     `json:"periodPurchaseLimit"`
-	StockTotal          int64                   `json:"stockTotal"`
-	SaleStartAt         *time.Time              `json:"saleStartAt"`
-	SaleEndAt           *time.Time              `json:"saleEndAt"`
-}
-
-type CreatePaymentOrderRequest struct {
-	ProductID  string `json:"productId"`
-	ProviderID string `json:"providerId"`
-	// Method 是渠道内的支付方式 ID；渠道只启用一种方式时可留空。
-	Method         string `json:"method"`
-	IdempotencyKey string `json:"idempotencyKey"`
-}
-
 type PaymentCheckoutView struct {
 	Mode      string     `json:"mode"`
 	Value     string     `json:"value,omitempty"`
@@ -114,6 +86,8 @@ type PaymentOrderView struct {
 	CreditsMicrocredits int64                    `json:"creditsMicrocredits"`
 	StorageBytes        int64                    `json:"storageBytes,omitempty"`
 	StorageDurationDays int                      `json:"storageDurationDays,omitempty"`
+	MembershipTier      string                   `json:"membershipTier,omitempty"`
+	MembershipDays      int                      `json:"membershipDays,omitempty"`
 	Status              model.PaymentOrderStatus `json:"status"`
 	ProviderStatus      string                   `json:"providerStatus,omitempty"`
 	ProviderTradeNo     string                   `json:"providerTradeNo,omitempty"`
@@ -159,9 +133,12 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 	productID := strings.TrimSpace(request.ProductID)
 	providerID := strings.TrimSpace(request.ProviderID)
 	requestedMethod := strings.ToLower(strings.TrimSpace(request.Method))
+	if err := validateCustomTopupAmount(productID, request.AmountFen); err != nil {
+		return nil, err
+	}
 	if existing, err := s.repo.PaymentOrderByIdempotency(actor.ID, idempotencyKey); err == nil {
 		// 留空方式由服务端自动选定，重试时不视为冲突；显式换了方式则必须换幂等键。
-		if existing.ProductID != productID || existing.ProviderID != providerID || (requestedMethod != "" && existing.PaymentMethod != requestedMethod) {
+		if !paymentOrderMatchesRequest(existing, productID, providerID, requestedMethod, request.AmountFen) {
 			return nil, NewAppError(http.StatusConflict, "支付幂等标识已用于不同的商品或支付渠道")
 		}
 		result := paymentOrderView(*existing)
@@ -169,11 +146,11 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	order, provider, values, err := s.preparePaymentOrder(actor.ID, productID, providerID, idempotencyKey, requestedMethod)
+	order, provider, values, err := s.preparePaymentOrder(actor.ID, productID, providerID, idempotencyKey, requestedMethod, request.AmountFen)
 	if err != nil {
 		return nil, err
 	}
-	order, created, err := s.repo.CreatePaymentOrderWithProductReservation(order)
+	order, created, err := s.createPricedPaymentOrder(order)
 	if errors.Is(err, repository.ErrTopupUnavailable) {
 		return nil, NewAppError(http.StatusConflict, "充值商品当前不可购买")
 	}
@@ -181,6 +158,9 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, actor *model.User, req
 		return nil, err
 	}
 	if !created {
+		if !paymentOrderMatchesRequest(order, productID, providerID, requestedMethod, request.AmountFen) {
+			return nil, NewAppError(http.StatusConflict, "支付幂等标识已用于不同的充值金额或支付方式")
+		}
 		view := paymentOrderView(*order)
 		return &view, nil
 	}
@@ -522,13 +502,6 @@ func (s *Service) paymentRuntimeForOrder(order *model.PaymentOrder) (payment.Pro
 }
 
 // topupProductKind 把迁移前或未填写的类型视为积分商品。
-func topupProductKind(kind model.TopupProductKind) model.TopupProductKind {
-	if kind == model.TopupProductKindStorage {
-		return kind
-	}
-	return model.TopupProductKindCredits
-}
-
 func paymentOrderView(order model.PaymentOrder) PaymentOrderView {
 	providerTradeNo := ""
 	if order.ProviderTradeNo != nil {

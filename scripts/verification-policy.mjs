@@ -29,6 +29,86 @@ export const policy = {
       pattern:
         "^(TestVideoPoll|TestVideoDownload|TestAsyncImagePoll|TestDeclarative)",
     },
+    {
+      directory: "backend/internal/canvas/connection",
+      importPath: "yingce/backend/internal/canvas/connection",
+      group: "canvas-agent",
+      pattern:
+        "^(TestAgentParityGraphMatchesManualGenericAssociations|TestAgentGraphRejectsInvalidReferences|TestCloudAgentArrangeNodes|TestCloudAgentAddedNodeWithoutCoordinatesLandsOrdered|TestCloudAgentUpdateNodePositionPatch)",
+    },
+    {
+      directory: "backend/internal/canvas/layout",
+      importPath: "yingce/backend/internal/canvas/layout",
+      group: "canvas-agent",
+      pattern:
+        "^(TestAgentParityGraphMatchesManualGenericAssociations|TestAgentGraphRejectsInvalidReferences|TestCloudAgentArrangeNodes|TestCloudAgentAddedNodeWithoutCoordinatesLandsOrdered|TestCloudAgentUpdateNodePositionPatch)",
+    },
+    {
+      directory: "backend/internal/production",
+      importPath: "yingce/backend/internal/production",
+      group: "drama-export",
+      pattern:
+        "^(TestDramaJianyingExport|TestDramaSegmentPromptBudgetFailureKeepsProgressOpen)",
+    },
+    {
+      directory: "backend/internal/ecommerceagent",
+      importPath: "yingce/backend/internal/ecommerceagent",
+      group: "ecommerce",
+      pattern: "^(TestEcommerceGenerationEntry|TestEcommerceWorkbench)",
+    },
+    {
+      directory: "backend/internal/canvas/tasks",
+      importPath: "yingce/backend/internal/canvas/tasks",
+      group: "canvas-agent",
+      pattern:
+        "^(TestCanvasSubmit|TestCloudAgentMediaBatch|TestCloudAgentAdmission)",
+    },
+    {
+      directory: "backend/internal/jianying",
+      importPath: "yingce/backend/internal/jianying",
+      group: "drama-export",
+      pattern: "^TestDramaJianyingExport",
+    },
+    {
+      directory: "backend/internal/ecommercecatalog",
+      importPath: "yingce/backend/internal/ecommercecatalog",
+      group: "ecommerce",
+      pattern: "^(TestEcommerceManagedSkill|TestIndustryDictionary)",
+    },
+    {
+      directory: "backend/internal/ecommerceskills",
+      importPath: "yingce/backend/internal/ecommerceskills",
+      group: "ecommerce",
+      pattern: "^(TestEcommerceManagedSkill|TestIndustryDictionary)",
+    },
+    {
+      directory: "backend/internal/protocol",
+      importPath: "yingce/backend/internal/protocol",
+      group: "protocol",
+      pattern:
+        "^(TestProtocolRequestFromInput|TestProtocolResultManifest|TestDeclarativeProtocol|TestProviderTaskNotReadyStrictClassification|TestStreamingAgentParser)",
+    },
+    {
+      directory: "backend/internal/providercatalog",
+      importPath: "yingce/backend/internal/providercatalog",
+      group: "provider-catalog",
+      pattern:
+        "^(TestAdminProviderCatalog|TestFetchChannelModelCatalog|TestChannelModelCatalogOption|TestInstallProviderCatalog|TestMetasoCatalogBuild)",
+    },
+    {
+      directory: "backend/internal/workbench",
+      importPath: "yingce/backend/internal/workbench",
+      group: "project-workbench-read",
+      pattern:
+        "^(TestProjectWorkbenchRead|TestProjectUnitWorkspace|TestProjectOverview|TestProjectCanvasesPage|TestProjectAssetsPage|TestProjectAssetCandidatesPage)",
+    },
+    {
+      directory: "backend/internal/observability",
+      importPath: "yingce/backend/internal/observability",
+      group: "observability",
+      pattern:
+        "^(TestAdminSystemPerformance|TestClearAdminRuntimeCache|TestPreviewDiagnosticBundle|TestExportDiagnosticBundle)",
+    },
   ],
   appFiles: {}, // Add only audited exact file -> integration group mappings.
   globalPrefixes: [

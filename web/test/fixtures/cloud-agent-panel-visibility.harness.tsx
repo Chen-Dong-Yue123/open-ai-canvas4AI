@@ -483,11 +483,17 @@ test("programmatic close removes the real Skills modal and clears its open state
     }
 });
 
-test("programmatic close removes the settings model-picker portal", async () => {
+test("more menu exposes Agent settings outside the header and closes its model picker", async () => {
     const mounted = await mount();
     try {
         await act(async () => {
-            mounted.aside().querySelector<HTMLButtonElement>('[aria-label="Agent 设置"]')!.click();
+            mounted.aside().querySelector<HTMLButtonElement>('[aria-label="更多 Agent 操作"]')!.click();
+            await settle();
+        });
+        const settingsItem = document.body.querySelector<HTMLElement>(".ant-dropdown-menu-title-content");
+        expect(settingsItem?.textContent).toContain("Agent 设置");
+        await act(async () => {
+            settingsItem!.click();
             await settle();
         });
         await act(async () => {
@@ -682,6 +688,32 @@ test("new conversation still replaces the keyed conversation subtree", async () 
         });
         expect(mounted.aside().querySelector("[data-agent-conversation]")).not.toBe(conversation);
         expect(mounted.aside().textContent).not.toContain("A user message");
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("Studio welcome uses the canvas count and drafts a review without starting a run", async () => {
+    const mounted = await mount();
+    try {
+        await act(async () => {
+            mounted.aside().querySelector<HTMLButtonElement>('[aria-label="新建对话"]')!.click();
+            await settle();
+        });
+        const review = mounted.aside().querySelector<HTMLButtonElement>('[data-agent-welcome-action="review"]')!;
+        expect(review.disabled).toBe(false);
+        expect(review.textContent).toContain("1 个节点");
+        await act(async () => review.click());
+        const input = mounted.aside().querySelector<HTMLTextAreaElement>('[aria-label="Agent 输入"]')!;
+        expect(input.value ?? input.textContent).toContain("请先阅读当前画布");
+        expect(mounted.aside().querySelector(".agent-welcome")).not.toBeNull();
+        await act(async () => useGlobalAgentStore.setState((state) => ({ canvas: { ...state.canvas!, nodeCount: 0 } })));
+        expect(review.disabled).toBe(true);
+        await act(async () => {
+            mounted.aside().querySelector<HTMLButtonElement>('[data-agent-welcome-action="skill"]')!.click();
+            await settle();
+        });
+        expect(document.body.querySelector(".canvas-agent-skill-library-modal")).not.toBeNull();
     } finally {
         await mounted.close();
     }
@@ -903,7 +935,8 @@ test("off canvas the panel keeps the conversation readable but disables the comp
             await settle();
         });
         const aside = mounted.aside();
-        expect(aside.textContent).toContain("进入画布后使用 Agent");
+        expect(aside.textContent).toContain("画布素材为只读参考");
+        expect(mounted.aside().querySelector<HTMLTextAreaElement>("textarea")!.placeholder).toContain("画布素材为只读参考");
         expect(aside.textContent).toContain("A user message");
         expect(aside.classList.contains("is-docked")).toBe(false);
         expect(aside.querySelector('[aria-label="停靠到画布右侧"]')).toBeNull();
